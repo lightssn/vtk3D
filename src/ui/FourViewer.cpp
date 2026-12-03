@@ -88,6 +88,9 @@ void FourViewer::clearMeasurements() {
 void FourViewer::setOverlay(bool visible, int opacity) {
     for (auto *view : m_slices) view->setOverlay(visible, opacity);
 }
+void FourViewer::setWandTolerance(double tolerance) {
+    for (auto *view : m_slices) view->setWandTolerance(tolerance);
+}
 
 void FourViewer::updateCursor(int x, int y, int z, bool activate) {
     if (m_updatingCursor)
@@ -125,6 +128,6 @@ void FourViewer::updateCursor(int x, int y, int z, bool activate) {
         emit coordinatesChanged(tr("显示 IJK  %1, %2, %3\nXYZ  %4, %5, %6 mm\n%7\n%8")
             .arg(index[0]).arg(index[1]).arg(index[2])
             .arg(world[0], 0, 'f', 2).arg(world[1], 0, 'f', 2).arg(world[2], 0, 'f', 2)
-            .arg(value, m_source.patientCoordinates ? tr("方向 LPS") : tr("方向为物理轴；单位按输入几何")));
+            .arg(value, m_source.patientCoordinates ? tr("方向 LPS") : tr("方向: 物理轴 单位: 输入几何")));
     }
 }

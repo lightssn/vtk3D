@@ -116,6 +116,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_theme(new Theme
     connect(m_analysis, &AnalysisBar::toolChanged, m_viewer, &FourViewer::setTool);
     connect(m_analysis, &AnalysisBar::undoRequested, m_viewer, &FourViewer::undoMeasurement);
     connect(m_analysis, &AnalysisBar::clearRequested, m_viewer, &FourViewer::clearMeasurements);
+    connect(m_analysis, &AnalysisBar::wandToleranceChanged, m_viewer, &FourViewer::setWandTolerance);
     connect(m_parameters, &ParameterPanel::overlayChanged, m_viewer, &FourViewer::setOverlay);
     connect(m_viewer, &FourViewer::coordinatesChanged, m_analysis, &AnalysisBar::setCoordinates);
     connect(m_viewer, &FourViewer::measurementHintChanged, m_analysis, &AnalysisBar::setMeasurementHint);

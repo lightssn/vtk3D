@@ -32,6 +32,7 @@ class SliceView final : public QWidget {
     void undoMeasurement();
     int measurementCount() const { return int(m_measurements.size()); }
     void setPatientCoordinates(bool enabled);
+    void setWandTolerance(double);
     QString measurementHint() const { return m_measurementHint; }
   signals:
     void cursorRequested(int x, int y, int z, bool activate = true);
@@ -66,10 +67,14 @@ class SliceView final : public QWidget {
         std::vector<MeasurementGeometry::Point> points;
         QString text;
         vtkSmartPointer<vtkBillboardTextActor3D> label;
+        std::vector<std::vector<MeasurementGeometry::Point>> contours;
+        double regionArea = 0;
+        std::size_t selectedPixels = 0;
     };
     std::vector<Measurement> m_measurements;
     std::vector<MeasurementGeometry::Point> m_pending;
     int m_tool = 0;
+    double m_wandTolerance = 50;
     bool m_overlayVisible = false, m_hasLabels = false, m_patientCoordinates = false;
     QTimer m_renderTimer, m_dragTimer;
     QPointF m_dragPosition;
@@ -85,6 +90,8 @@ class SliceView final : public QWidget {
     bool pick(const QPointF &, MeasurementGeometry::Point &);
     void addMeasurementPoint(const QPointF &);
     void finishMeasurement();
+    void selectRegion(const QPointF &);
+    void commitMeasurement(Measurement);
     bool beginPointDrag(const QPointF &);
     void moveMeasurementPoint(const QPointF &);
     void endPointDrag(bool cancel = false);

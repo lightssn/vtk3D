@@ -12,8 +12,7 @@
 	
 #目录
 	data/data.txt 数据说明
-
-
+	vcpkg-overlays vcpkg自定义构建配置
 
 #读取
 itk影像格式MetaImage：
@@ -39,7 +38,25 @@ itk影像格式MetaImage：
 #交互层
 	主窗口 MainWindow
 	四视图 FourViewer
-	切片视图 SliceView
+	切片视图 SliceView : QWidget
+		重写 eventFilter(QObject *object, QEvent *event)
+			拿鼠标位置-逻辑像素 QPointF static_cast<QMouseEvent *>(event)->position()
+			定位 requestCursor 拾取位置 发十字线请求
+			测距/面积 addMeasurementPoint 添加测量点
+			魔术棒 selectRegion 点击像素周围阈值生成面积
+				选取灰度
+				使用队列进行四邻域区域生长
+				有向边连接成闭合轮廓 去除共线多余点
+				计算面积 检查有效性 area()
+			在拖测量点 moveMeasurementPoint
+			在拖十字线 
+		调用 pick 鼠标位置-逻辑像素 → 切片物理坐标
+			拾取 vtkCellPicker::Pick 拾取
+			获取拾取命中的物体世界坐标 m_picker->GetPickPosition()
+			世界坐标→连续体素索引 TransformPhysicalPointToContinuousIndex
+			连续体素索引→世界坐标 从而把坐标小数取整 TransformContinuousIndexToPhysicalPoint
+		调用 updateMeasurements 绘制
+			
 	三维视图 SurfaceView
 	分割/重建/显示参数 ParameterPanel
 	主题 ThemeManager
@@ -94,6 +111,19 @@ itk影像格式MetaImage：
 	导入 ImportService
 	处理 ProcessingService
 	导出 ExportService
+	
+#算法层
+	ITK
+	去噪 重采样 VolumePreprocessor PreprocessingParameter
+	分割 连通域筛选 形态学处理 VolumeSegmenter SegmentationParameter
+	配准 VolumeRegistrator RegistrationParameter
+	
+	ITK转VTK ImageBridge
+	
+	VTK
+	提取等值面 SurfaceReconstructor ReconstructionParameter
+	网格平滑 简化 法线 SurfaceProcessor SurfaceProcessingParameter
+	ImagingAlgorithms
 
 #数据层	
 	项目 ProjectData
@@ -110,18 +140,6 @@ itk影像格式MetaImage：
 	项目备份 ProjectRepository
 	几何体 VolumeGeometrySt
 	标签体 LabelInfoSt
-	
-#算法层
-	ITK
-	去噪 重采样 VolumePreprocessor PreprocessingParameter
-	分割 连通域筛选 形态学处理 VolumeSegmenter SegmentationParameter
-	配准 VolumeRegistrator RegistrationParameter
-	
-	ITK转VTK ImageBridge
-	
-	VTK
-	提取等值面 SurfaceReconstructor ReconstructionParameter
-	网格平滑 简化 法线 SurfaceProcessor SurfaceProcessingParameter
 
 #基础层
 	任务 Task
@@ -131,6 +149,10 @@ itk影像格式MetaImage：
 	
 #问题
 	十字线联动 防递归
+	
+	魔术棒怎么从点击位置开始按四邻域扩展
+		使用队列(大小为切片像素总数)+广度优先搜索+lambda+for边遍历队列边调lambda加入队列
+		Selection select
 	
 	预防和排查内存泄露
 		qt父子对象、智能指针、任务回收、限制并发

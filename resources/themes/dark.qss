@@ -47,6 +47,12 @@ QSlider::groove:horizontal { height: 4px; background: #2b3b47; border-radius: 2p
 QSlider::sub-page:horizontal { background: #31c5b2; border-radius: 2px; }
 QSlider::handle:horizontal { background: #dffaf6; width: 14px; margin: -5px 0; border-radius: 7px; }
 QSpinBox, QDoubleSpinBox { background: #0c141c; border: 1px solid #31434f; border-radius: 5px; padding: 4px 6px; color: #cad7df; }
+QDoubleSpinBox#wandTolerance { padding-right: 28px; }
+QDoubleSpinBox#wandTolerance::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 25px; height: 16px; background: #25413f; border-left: 1px solid #49665e; border-bottom: 1px solid #49665e; border-top-right-radius: 4px; }
+QDoubleSpinBox#wandTolerance::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 25px; height: 16px; background: #25413f; border-left: 1px solid #49665e; border-bottom-right-radius: 4px; }
+QDoubleSpinBox#wandTolerance::up-button:hover, QDoubleSpinBox#wandTolerance::down-button:hover { background: #35635a; }
+QDoubleSpinBox#wandTolerance::up-arrow { image: url(:/icons/up-dark.svg); width: 10px; height: 7px; }
+QDoubleSpinBox#wandTolerance::down-arrow { image: url(:/icons/down-dark.svg); width: 10px; height: 7px; }
 QToolTip { background: #17232d; color: #e2edf2; border: 1px solid #3a4d59; padding: 4px; }
 QProgressBar { background: #263541; border: 0; border-radius: 3px; height: 6px; }
 QProgressBar::chunk { background: #31c5b2; border-radius: 3px; }

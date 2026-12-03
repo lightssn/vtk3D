@@ -14,6 +14,14 @@
 #include <vtkPolyDataMapper.h>
 #include <vtkProperty.h>
 #include <vtkRenderer.h>
+#include <vtkAxesActor.h>
+#include <vtkCamera.h>
+#include <vtkCallbackCommand.h>
+#include <vtkCaptionActor2D.h>
+#include <vtkTextActor.h>
+#include <vtkTextProperty.h>
+#include <algorithm>
+#include <cmath>
 SurfaceView::SurfaceView(QWidget *parent) : QWidget(parent) {
     setObjectName("viewportCard");
     auto *layout = new QVBoxLayout(this);
@@ -32,6 +40,7 @@ SurfaceView::SurfaceView(QWidget *parent) : QWidget(parent) {
     headerLayout->addWidget(hint);
     layout->addWidget(header);
     auto *widget = new QVTKOpenGLNativeWidget(this);
+    m_widget = widget;
     layout->addWidget(widget, 1);
     widget->setMinimumSize(240, 200);
     m_window = vtkSmartPointer<vtkGenericOpenGLRenderWindow>::New();
@@ -48,7 +57,7 @@ SurfaceView::SurfaceView(QWidget *parent) : QWidget(parent) {
         m_renderer->AddActor(m_actors[i]);
     }
     // A transparent overlay keeps the locator visible even inside an opaque bone surface.
-    m_window->SetNumberOfLayers(2);
+    m_window->SetNumberOfLayers(3);
     m_cursorRenderer = vtkSmartPointer<vtkRenderer>::New();
     m_cursorRenderer->SetLayer(1);
     m_cursorRenderer->InteractiveOff();
@@ -81,12 +90,72 @@ SurfaceView::SurfaceView(QWidget *parent) : QWidget(parent) {
     m_cursorData->SetPoints(points);
     m_cursorData->SetLines(lines);
     m_cursorData->GetCellData()->SetScalars(colors);
+    // 独立透明图层和相机：只同步观察方向，不复制主相机的距离或缩放。
+    m_axesRenderer = vtkSmartPointer<vtkRenderer>::New();
+    m_axesRenderer->SetLayer(2);
+    m_axesRenderer->InteractiveOff();
+    m_window->AddRenderer(m_axesRenderer);
+    m_axes = vtkSmartPointer<vtkAxesActor>::New();
+    m_axes->SetShaftTypeToCylinder();
+    m_axes->SetCylinderRadius(0.025);
+    m_axes->SetConeRadius(0.09);
+    m_axes->SetCylinderResolution(16);
+    m_axes->SetConeResolution(20);
+    m_axes->SetTotalLength(1, 1, 1);
+    m_axes->SetNormalizedShaftLength(0.75, 0.75, 0.75);
+    m_axes->SetNormalizedTipLength(0.25, 0.25, 0.25);
+    m_axes->PickableOff();
+    const double axisColors[][3] = {{1, 0.25, 0.25}, {0.2, 0.85, 0.35}, {0.25, 0.6, 1}};
+    vtkProperty *shafts[] = {m_axes->GetXAxisShaftProperty(), m_axes->GetYAxisShaftProperty(), m_axes->GetZAxisShaftProperty()};
+    vtkProperty *tips[] = {m_axes->GetXAxisTipProperty(), m_axes->GetYAxisTipProperty(), m_axes->GetZAxisTipProperty()};
+    vtkCaptionActor2D *captions[] = {m_axes->GetXAxisCaptionActor2D(), m_axes->GetYAxisCaptionActor2D(), m_axes->GetZAxisCaptionActor2D()};
+    for (int axis = 0; axis < 3; ++axis) {
+        for (auto *property : {shafts[axis], tips[axis]}) {
+            property->SetColor(axisColors[axis][0], axisColors[axis][1], axisColors[axis][2]);
+            property->SetAmbient(1);
+            property->SetDiffuse(0);
+        }
+        captions[axis]->GetCaptionTextProperty()->SetColor(axisColors[axis][0], axisColors[axis][1], axisColors[axis][2]);
+        captions[axis]->GetCaptionTextProperty()->BoldOn();
+        captions[axis]->GetCaptionTextProperty()->ShadowOff();
+        captions[axis]->GetTextActor()->SetTextScaleModeToNone();
+    }
+    m_axesRenderer->AddActor(m_axes);
+    auto *axesCamera = m_axesRenderer->GetActiveCamera();
+    axesCamera->ParallelProjectionOn();
+    axesCamera->SetParallelScale(1.45);
+    axesCamera->SetClippingRange(0.1, 10);
+    vtkNew<vtkCallbackCommand> syncAxes;
+    syncAxes->SetClientData(this);
+    syncAxes->SetCallback([](vtkObject *, unsigned long, void *context, void *) {
+        static_cast<SurfaceView *>(context)->updateAxes();
+    });
+    m_axesObserver = m_renderer->AddObserver(vtkCommand::StartEvent, syncAxes);
     m_renderTimer.setSingleShot(true);
     m_renderTimer.setInterval(16);
     connect(&m_renderTimer, &QTimer::timeout, this, [this] { m_window->Render(); });
     setDarkTheme(true);
 }
-SurfaceView::~SurfaceView() = default;
+SurfaceView::~SurfaceView() { m_renderer->RemoveObserver(m_axesObserver); }
+void SurfaceView::updateAxes() {
+    const int *size = m_window->GetSize();
+    if (size[0] <= 0 || size[1] <= 0) return;
+    const double ratio = m_widget->devicePixelRatioF();
+    const double margin = 8 * ratio;
+    const double side = std::max(1.0, std::min({104 * ratio, size[0] - 2 * margin, size[1] - 2 * margin}));
+    m_axesRenderer->SetViewport(margin / size[0], margin / size[1],
+        (margin + side) / size[0], (margin + side) / size[1]);
+    auto *mainCamera = m_renderer->GetActiveCamera();
+    double direction[3];
+    mainCamera->GetDirectionOfProjection(direction);
+    auto *camera = m_axesRenderer->GetActiveCamera();
+    camera->SetFocalPoint(0, 0, 0);
+    camera->SetPosition(-4 * direction[0], -4 * direction[1], -4 * direction[2]);
+    camera->SetViewUp(mainCamera->GetViewUp());
+    const int fontSize = int(std::lround(13 * ratio));
+    for (auto *caption : {m_axes->GetXAxisCaptionActor2D(), m_axes->GetYAxisCaptionActor2D(), m_axes->GetZAxisCaptionActor2D()})
+        caption->GetCaptionTextProperty()->SetFontSize(fontSize);
+}
 void SurfaceView::setSurfaces(vtkPolyData *skin, vtkPolyData *bone) {
     m_cursor->VisibilityOff();
     vtkPolyDataMapper::SafeDownCast(m_actors[0]->GetMapper())->SetInputData(skin);

@@ -25,6 +25,7 @@ class FourViewer final : public QWidget {
     void undoMeasurement();
     void clearMeasurements();
     void setOverlay(bool visible, int opacity);
+    void setWandTolerance(double);
   signals:
     void coordinatesChanged(const QString &);
     void measurementHintChanged(const QString &);

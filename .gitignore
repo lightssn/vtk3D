@@ -1,6 +1,9 @@
-/build/
-/data/
-/.vs/
-/.vscode/
+build/
+data/
+.vs/
+doc/
+tests/
+.vscode/
+*.bat
 *.user
 *.stl

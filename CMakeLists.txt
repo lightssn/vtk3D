@@ -62,6 +62,7 @@ target_link_libraries(ImagingData PUBLIC Foundation ${ITK_LIBRARIES}
     VTK::CommonDataModel VTK::IOGeometry VTK::IOPLY VTK::IOXML)
 
 add_library(ImagingAlgorithms STATIC src/algorithms/VolumeAlgorithms.cpp src/algorithms/SurfaceAlgorithms.cpp
+    src/algorithms/MagicWand.cpp src/algorithms/MagicWand.h
     src/algorithms/MeasurementGeometry.h)
 target_link_libraries(ImagingAlgorithms PUBLIC ImagingData VTK::FiltersCore VTK::FiltersGeneral VTK::ImagingCore)
 
@@ -107,7 +108,15 @@ if(MSVC)
 endif()
 
 include(CTest)
-if(BUILD_TESTING)
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/MagicWandTests.cpp")
+    add_executable(MagicWandTests tests/MagicWandTests.cpp src/algorithms/MagicWand.cpp)
+    target_include_directories(MagicWandTests PRIVATE src)
+    if(MSVC)
+        target_compile_options(MagicWandTests PRIVATE /utf-8 /W4)
+    endif()
+    add_test(NAME MagicWandTests COMMAND MagicWandTests)
+endif()
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/PipelineTests.cpp")
     add_executable(PipelineTests tests/PipelineTests.cpp)
     target_link_libraries(PipelineTests PRIVATE AppServices)
     if(MSVC)

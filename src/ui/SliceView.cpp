@@ -1,5 +1,6 @@
 #include "SliceView.h"
 #include "CrosshairColors.h"
+#include "algorithms/MagicWand.h"
 #include <vtkCellData.h>
 #include <vtkUnsignedCharArray.h>
 #include <QLabel>
@@ -270,8 +271,7 @@ void SliceView::requestCursor(const QPointF &position) {
 
 bool SliceView::pick(const QPointF &position, MeasurementGeometry::Point &world) {
     const double scale = m_widget->devicePixelRatioF();
-    if (!m_picker->Pick(position.x() * scale, (m_widget->height() - position.y()) * scale - 1, 0,
-                      m_viewer->GetRenderer()))
+    if (!m_picker->Pick(position.x() * scale, (m_widget->height() - position.y()) * scale - 1, 0, m_viewer->GetRenderer()))
         return false;
     double index[3];
     auto *image = m_viewer->GetInput();
@@ -287,6 +287,11 @@ bool SliceView::eventFilter(QObject *object, QEvent *event) {
             auto *mouse = static_cast<QMouseEvent *>(event);
             if (mouse->button() == Qt::LeftButton && mouse->modifiers() == Qt::NoModifier) {
                 m_widget->setFocus();
+                if (m_tool == 3) {
+                    m_measurementPress = true;
+                    selectRegion(mouse->position());
+                    return true;
+                }
                 // 优先命中已有端点，避免拖动端点时误加点或移动十字线。
                 if (beginPointDrag(mouse->position())) {
                     m_measurementPress = true;
@@ -321,8 +326,7 @@ bool SliceView::eventFilter(QObject *object, QEvent *event) {
                 scheduleRender();
             }
             return true;
-        } else if (event->type() == QEvent::MouseButtonRelease && m_rightPressed &&
-                   static_cast<QMouseEvent *>(event)->button() == Qt::RightButton) {
+        } else if (event->type() == QEvent::MouseButtonRelease && m_rightPressed && static_cast<QMouseEvent *>(event)->button() == Qt::RightButton) {
             m_rightPressed = false;
             if (!m_rightMoved && m_tool != 0) finishMeasurement();
             return true;
@@ -406,6 +410,66 @@ void SliceView::setTool(int tool) {
     m_pending.clear();
     updateMeasurements();
 }
+void SliceView::setWandTolerance(double tolerance) {
+    m_wandTolerance = std::max(0.0, tolerance);
+    if (m_tool == 3) updateMeasurements();
+}
+void SliceView::selectRegion(const QPointF &position) {
+    MeasurementGeometry::Point world;
+    if (!pick(position, world)) return;
+    auto *image = m_viewer->GetInput();
+    double continuous[3];
+    image->TransformPhysicalPointToContinuousIndex(world.data(), continuous);
+    const int *extent = image->GetExtent();
+    const int u = (m_orientation + 1) % 3, v = (m_orientation + 2) % 3;
+    const int width = extent[2*u+1] - extent[2*u] + 1;
+    const int height = extent[2*v+1] - extent[2*v] + 1;
+    if (std::size_t(width) * height > 4 * 1024 * 1024) {
+        setMeasurementHint(tr("当前切片过大，魔术棒最多处理 4M 像素")); return;
+    }
+    try {
+        std::vector<double> values(std::size_t(width) * height);
+        int index[] = {m_cursor[0], m_cursor[1], m_cursor[2]};
+        index[m_orientation] = currentSlice();
+        for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
+            index[u] = extent[2*u] + x;
+            index[v] = extent[2*v] + y;
+            values[std::size_t(y)*width+x] = image->GetScalarComponentAsDouble(index[0], index[1], index[2], 0);
+        }
+        const int seedX = std::clamp(int(std::lround(continuous[u])) - extent[2*u], 0, width-1);
+        const int seedY = std::clamp(int(std::lround(continuous[v])) - extent[2*v], 0, height-1);
+        const auto selection = MagicWand::select(values, width, height, seedX, seedY, m_wandTolerance);
+        Measurement measurement{currentSlice(), 3, {}, {}, nullptr};
+        for (const auto &boundary : selection.contours) {
+            std::vector<MeasurementGeometry::Point> contour;
+            contour.reserve(boundary.size());
+            for (const auto &vertex : boundary) {
+                double ijk[] = {double(m_cursor[0]), double(m_cursor[1]), double(m_cursor[2])};
+                ijk[m_orientation] = currentSlice();
+                ijk[u] = extent[2*u] + vertex[0] - 0.5;
+                ijk[v] = extent[2*v] + vertex[1] - 0.5;
+                MeasurementGeometry::Point p;
+                image->TransformContinuousIndexToPhysicalPoint(ijk, p.data());
+                contour.push_back(p);
+            }
+            measurement.contours.push_back(std::move(contour));
+        }
+        // 用物理坐标中的两个像素边向量计算面积，同时覆盖不等间距和方向矩阵。
+        double originIndex[] = {0,0,0}, uIndex[] = {0,0,0}, vIndex[] = {0,0,0};
+        uIndex[u] = 1; vIndex[v] = 1;
+        double origin[3], edgeU[3], edgeV[3], cross[3];
+        image->TransformContinuousIndexToPhysicalPoint(originIndex, origin);
+        image->TransformContinuousIndexToPhysicalPoint(uIndex, edgeU);
+        image->TransformContinuousIndexToPhysicalPoint(vIndex, edgeV);
+        for (int axis = 0; axis < 3; ++axis) { edgeU[axis] -= origin[axis]; edgeV[axis] -= origin[axis]; }
+        vtkMath::Cross(edgeU, edgeV, cross);
+        measurement.selectedPixels = selection.pixels;
+        measurement.regionArea = selection.pixels * vtkMath::Norm(cross);
+        commitMeasurement(std::move(measurement));
+    } catch (const std::exception &) {
+        setMeasurementHint(tr("魔术棒选择失败：请检查灰度值和图像范围"));
+    }
+}
 void SliceView::clearMeasurements() {
     endPointDrag(true);
     m_pending.clear();
@@ -460,14 +524,15 @@ bool SliceView::beginPointDrag(const QPointF &position) {
 }
 bool SliceView::updateMeasurement(Measurement &m) {
     try {
-        const double value = m.tool == 1 ? MeasurementGeometry::distance(m.points[0], m.points[1]) :
+        const double value = m.tool == 3 ? m.regionArea : m.tool == 1 ? MeasurementGeometry::distance(m.points[0], m.points[1]) :
                                           MeasurementGeometry::area(m.points, m_orientation);
         if (value < 1e-6) throw std::runtime_error("退化测量");
         m.text = m.tool == 1 ? tr("距离 %1 mm").arg(value, 0, 'f', 2) :
+                 m.tool == 3 ? tr("魔术棒面积 %1 mm² · %2 像素").arg(value, 0, 'f', 2).arg(qulonglong(m.selectedPixels)) :
                                tr("面积 %1 mm²").arg(value, 0, 'f', 2);
         const QString caption = QString::number(value, 'f', 2) + (m.tool == 1 ? " mm" : " mm^2");
         m.label->SetInput(caption.toUtf8().constData());
-        m.label->SetPosition(m.points.back().data());
+        m.label->SetPosition(m.tool == 3 ? m.contours.front().front().data() : m.points.back().data());
         return true;
     } catch (const std::exception &) {
         m.text = tr("轮廓无效：边交叉或测量退化");
@@ -517,37 +582,41 @@ void SliceView::addMeasurementPoint(const QPointF &position) {
     else updateMeasurements();
 }
 void SliceView::finishMeasurement() {
-    if (m_tool == 0) return;
+    if (m_tool != 1 && m_tool != 2) return;
     if ((m_tool == 1 && m_pending.size() != 2) || (m_tool == 2 && m_pending.size() < 3)) return;
     try {
-        auto label = vtkSmartPointer<vtkBillboardTextActor3D>::New();
-        Measurement measurement{currentSlice(), m_tool, m_pending, {}, label};
-        if (!updateMeasurement(measurement)) throw std::runtime_error("轮廓无效");
-        label->GetTextProperty()->SetFontSize(14);
-        label->GetTextProperty()->SetColor(1, 0.85, 0.35);
-        label->GetTextProperty()->SetBackgroundColor(0.05, 0.07, 0.08);
-        label->GetTextProperty()->SetBackgroundOpacity(0.7);
-        label->GetTextProperty()->SetShadow(true);
-        label->SetDisplayOffset(8, 8);
-        label->PickableOff();
-        label->UseBoundsOff();
-        m_viewer->GetRenderer()->AddActor(label);
-        m_measurements.push_back(std::move(measurement));
+        commitMeasurement({currentSlice(), m_tool, m_pending, {}, nullptr});
         m_pending.clear();
         updateMeasurements();
-        emit measurementChanged(m_measurements.back().text);
     } catch (const std::exception &) {
         setMeasurementHint(tr("轮廓无效：不能交叉或退化；退格撤销，Esc 取消"));
     }
 }
+void SliceView::commitMeasurement(Measurement measurement) {
+    auto label = vtkSmartPointer<vtkBillboardTextActor3D>::New();
+    measurement.label = label;
+    if (!updateMeasurement(measurement)) throw std::runtime_error("轮廓无效");
+    label->GetTextProperty()->SetFontSize(14);
+    label->GetTextProperty()->SetColor(1, 0.85, 0.35);
+    label->GetTextProperty()->SetBackgroundColor(0.05, 0.07, 0.08);
+    label->GetTextProperty()->SetBackgroundOpacity(0.7);
+    label->GetTextProperty()->SetShadow(true);
+    label->SetDisplayOffset(8, 8);
+    label->PickableOff();
+    label->UseBoundsOff();
+    m_viewer->GetRenderer()->AddActor(label);
+    m_measurements.push_back(std::move(measurement));
+    updateMeasurements();
+    emit measurementChanged(m_measurements.back().text);
+}
 void SliceView::updateMeasurements() {
     vtkNew<vtkPoints> points;
     vtkNew<vtkCellArray> lines, vertices;
-    auto append = [&](const std::vector<MeasurementGeometry::Point> &path, bool closed) {
+    auto append = [&](const std::vector<MeasurementGeometry::Point> &path, bool closed, bool handles = true) {
         const vtkIdType start = points->GetNumberOfPoints();
         for (const auto &p : path) {
             const vtkIdType id = points->InsertNextPoint(p.data());
-            vertices->InsertNextCell(1, &id);
+            if (handles) vertices->InsertNextCell(1, &id);
         }
         for (vtkIdType i = 1; i < vtkIdType(path.size()); ++i) {
             const vtkIdType ids[] = {start + i - 1, start + i};
@@ -563,6 +632,7 @@ void SliceView::updateMeasurements() {
         m.label->SetVisibility(m.slice == currentSlice());
         if (m.slice != currentSlice()) continue;
         append(m.points, m.tool == 2);
+        for (const auto &contour : m.contours) append(contour, true, false);
         results << m.text;
     }
     append(m_pending, false);
@@ -572,8 +642,11 @@ void SliceView::updateMeasurements() {
     m_measurementActor->GetProperty()->SetPointSize(6);
     m_measurementActor->SetVisibility(points->GetNumberOfPoints() != 0);
     QString hint = m_tool == 0 ? tr("定位：左键拖动 · 滚轮切片 · 右键拖动缩放") : m_tool == 1 ?
-        tr("测距：依次点击两点 · Esc 取消") : tr("面积：依次点选 · 右键 / Enter 闭合 · Esc 取消");
-    if (!results.empty()) hint = results.last() + tr(" · 本层 %1 项").arg(results.size());
+        tr("测距：依次点击两点 · Esc 取消") : m_tool == 3 ?
+        tr("魔术棒：点击像素选取灰度 ±%1 内的四邻域连通区域").arg(m_wandTolerance) :
+        tr("面积：依次点选 · 右键 / Enter 闭合 · Esc 取消");
+    if (!results.empty()) hint = (m_tool == 3 ? hint + tr(" · ") : QString()) +
+        results.last() + tr(" · 本层 %1 项").arg(results.size());
     if (!m_pending.empty()) hint = tr("已选 %1 点 · ").arg(m_pending.size()) + hint;
     setMeasurementHint(hint);
     m_widget->setToolTip(results.isEmpty() ? hint : results.join('\n'));
