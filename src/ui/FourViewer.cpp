@@ -7,6 +7,7 @@
 #include <vtkImageData.h>
 #include <QVBoxLayout>
 #include <QApplication>
+#include <QFileInfo>
 FourViewer::FourViewer(QWidget *parent) : QWidget(parent) {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -39,8 +40,7 @@ FourViewer::FourViewer(QWidget *parent) : QWidget(parent) {
     grid->setColumnStretch(1, 1);
 }
 FourViewer::~FourViewer() = default;
-void FourViewer::setData(vtkImageData *image, vtkPolyData *skin, vtkPolyData *bone,
-                         const VolumeData &source, vtkImageData *labels) {
+void FourViewer::setData(vtkImageData *image, vtkPolyData *skin, vtkPolyData *bone, const VolumeData &source, vtkImageData *labels) {
     if (!image) return;
     const bool changedImage = m_image != image;
     m_image = image;
@@ -51,6 +51,9 @@ void FourViewer::setData(vtkImageData *image, vtkPolyData *skin, vtkPolyData *bo
         view->setLabels(labels);
         view->setPatientCoordinates(source.patientCoordinates);
     }
+    // 示例体数据的软组织灰度集中在 1000 附近，预设需要相应平移。
+    const bool fullHeadSample = QFileInfo(source.source).fileName() == QStringLiteral("FullHead.mhd");
+    m_surface->setVolumeImage(image, fullHeadSample ? 1000 : 0);
     m_surface->setSurfaces(skin, bone);
     const int *e = image->GetExtent();
     if (changedImage) updateCursor((e[0] + e[1]) / 2, (e[2] + e[3]) / 2, (e[4] + e[5]) / 2, false);

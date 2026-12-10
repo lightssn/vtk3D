@@ -17,8 +17,7 @@
 #include <itkTranslationTransform.h>
 
 
-VolumeData VolumePreprocessor::run(const VolumeData &input, const PreprocessingParameter &p,
-                                   const Task &task) const {
+VolumeData VolumePreprocessor::run(const VolumeData &input, const PreprocessingParameter &p, const Task &task) const {
     if (!input.image)
         throw std::runtime_error("No input volume");
     VolumeData out = input;
@@ -47,6 +46,7 @@ VolumeData VolumePreprocessor::run(const VolumeData &input, const PreprocessingP
         spacing.Fill(p.isotropicSpacing);
         auto size = out.image->GetLargestPossibleRegion().GetSize();
         double voxels = 1;
+        //计算每维新像素数
         for (unsigned i = 0; i < 3; ++i) {
             const double dimension = std::ceil((size[i] - 1) * out.image->GetSpacing()[i] / spacing[i]) + 1;
             voxels *= dimension;
@@ -66,8 +66,7 @@ VolumeData VolumePreprocessor::run(const VolumeData &input, const PreprocessingP
     return out;
 }
 
-SegmentationData VolumeSegmenter::run(const VolumeData &input, const SegmentationParameter &p,
-                                      const Task &task) const {
+SegmentationData VolumeSegmenter::run(const VolumeData &input, const SegmentationParameter &p, const Task &task) const {
     if (!input.image || p.lower > p.upper)
         throw std::runtime_error("Invalid segmentation input/range");
     task.report(35, "ITK threshold segmentation");
@@ -121,8 +120,7 @@ SegmentationData VolumeSegmenter::run(const VolumeData &input, const Segmentatio
     return result;
 }
 
-VolumeData VolumeRegistrator::run(const VolumeData &fixed, const VolumeData &moving,
-                                  const RegistrationParameter &p, const Task &task) const {
+VolumeData VolumeRegistrator::run(const VolumeData &fixed, const VolumeData &moving, const RegistrationParameter &p, const Task &task) const {
     if (!fixed.image || !moving.image || !p.iterations || p.learningRate <= 0)
         throw std::runtime_error("Invalid registration input");
     task.report(20, "ITK translation registration");

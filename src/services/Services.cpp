@@ -19,17 +19,13 @@ QStringList ImportService::series(const QString &path) const {
 }
 ProjectData ImportService::import(const QString &path, const QString &uid, const Task &task) const {
     ProjectData out;
-    out.volume =
-        QFileInfo(path).isDir() ? DicomReader().read(path, uid, task) : VolumeReader().read(path, task);
+    out.volume = QFileInfo(path).isDir() ? DicomReader().read(path, uid, task) : VolumeReader().read(path, task);
     return out;
 }
 vtkSmartPointer<vtkImageData> ProcessingService::displayImage(const VolumeData &volume, const Task &task) const {
     return ImageBridge::forDisplay(volume, task);
 }
-ProjectData ProcessingService::process(const ProjectData &input, float skin, float bone,
-                                       const PreprocessingParameter &preprocessing,
-                                       const SegmentationParameter &segmentation,
-                                       const SurfaceProcessingParameter &surface, const Task &task) const {
+ProjectData ProcessingService::process(const ProjectData &input, float skin, float bone, const PreprocessingParameter &preprocessing, const SegmentationParameter &segmentation, const SurfaceProcessingParameter &surface, const Task &task) const {
     ProjectData out = input;
     out.statistics = {};
     QElapsedTimer total, stage;
@@ -68,8 +64,7 @@ ProjectData ProcessingService::process(const ProjectData &input, float skin, flo
     }
     // Label volume is independent of smoothing/decimation of the displayed mesh.
     size_t foreground = 0, visited = 0;
-    itk::ImageRegionConstIterator<LabelImage> it(out.segmentation.image,
-                                               out.segmentation.image->GetLargestPossibleRegion());
+    itk::ImageRegionConstIterator<LabelImage> it(out.segmentation.image, out.segmentation.image->GetLargestPossibleRegion());
     for (it.GoToBegin(); !it.IsAtEnd(); ++it) {
         if ((++visited & 65535) == 0)
             task.check();

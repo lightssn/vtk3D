@@ -16,8 +16,7 @@ void TaskManager::cancel() {
     m_queue.clear();
     m_current.cancellation->store(true);
 }
-void TaskManager::submit(QString name, std::function<void(const Task &)> work,
-                         std::function<void()> complete) {
+void TaskManager::submit(QString name, std::function<void(const Task &)> work, std::function<void()> complete) {
     m_queue.push_back({std::move(name), std::move(work), std::move(complete)});
     dispatch();
 }
@@ -52,28 +51,30 @@ void TaskManager::dispatch() {
             }
             QMetaObject::invokeMethod(
                 this,
-                [this, task, entry, error, cancelled] {
-                    m_running = false;
-                    m_finishing = true;
-                    if (cancelled || task.cancellation->load())
-                        emit finished(tr("任务已取消"));
-                    else if (!error.isEmpty())
-                        emit failed(error);
-                    else {
-                        try {
-                            if (entry.complete)
-                                entry.complete();
-                            emit finished(entry.name + tr("完成"));
-                        } catch (const std::exception &ex) {
-                            emit failed(QString::fromUtf8(ex.what()));
-                        }
-                    }
-                    m_finishing = false;
-                    dispatch();
-                    if (!busy())
-                        emit idle();
-                },
+                [this, task, entry, error, cancelled] { finishTask(task, entry, error, cancelled); },
                 Qt::QueuedConnection);
         },
         Qt::QueuedConnection);
+}
+
+void TaskManager::finishTask(const Task &task, const Entry &entry, const QString &error, bool cancelled) {
+    m_running = false;
+    m_finishing = true;
+    if (cancelled || task.cancellation->load())
+        emit finished(tr("任务已取消"));
+    else if (!error.isEmpty())
+        emit failed(error);
+    else {
+        try {
+            if (entry.complete)
+                entry.complete();
+            emit finished(entry.name + tr("完成"));
+        } catch (const std::exception &ex) {
+            emit failed(QString::fromUtf8(ex.what()));
+        }
+    }
+    m_finishing = false;
+    dispatch();
+    if (!busy())
+        emit idle();
 }

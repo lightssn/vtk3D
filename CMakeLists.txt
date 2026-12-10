@@ -27,10 +27,13 @@ find_package(VTK REQUIRED COMPONENTS
     IOXML
     InteractionImage
     InteractionStyle
+    InteractionWidgets
     RenderingAnnotation
     RenderingCore
     RenderingFreeType
+    RenderingImage
     RenderingOpenGL2
+    RenderingVolumeOpenGL2
 )
 
 # VTK's Qt widgets must use the same Qt major version as VTK itself. VTK's

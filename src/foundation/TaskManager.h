@@ -29,6 +29,7 @@ class TaskManager final : public QObject {
         std::function<void()> complete;
     };
     void dispatch();
+    void finishTask(const Task &task, const Entry &entry, const QString &error, bool cancelled);
     QThread m_thread;
     QObject *m_worker;
     std::deque<Entry> m_queue;

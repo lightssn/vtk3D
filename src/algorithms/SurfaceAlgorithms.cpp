@@ -43,8 +43,7 @@ template <class Image> vtkSmartPointer<vtkImageData> convert(const Image *image,
             direction->SetElement(i, j, image->GetDirection()[i][j]);
     result->SetDirectionMatrix(direction);
     result->AllocateScalars(type, 1);
-    std::memcpy(result->GetScalarPointer(), image->GetBufferPointer(),
-                image->GetLargestPossibleRegion().GetNumberOfPixels() * sizeof(typename Image::PixelType));
+    std::memcpy(result->GetScalarPointer(), image->GetBufferPointer(), image->GetLargestPossibleRegion().GetNumberOfPixels() * sizeof(typename Image::PixelType));
     return result; // Owned copy: no ITK pipeline lifetime dependency.
 }
 } // namespace
@@ -81,8 +80,7 @@ vtkSmartPointer<vtkImageData> ImageBridge::forDisplay(const VolumeData &v, const
     vtkSmartPointer<vtkImageData> result = reslice->GetOutput();
     return result;
 }
-vtkSmartPointer<vtkImageData> ImageBridge::labelsForDisplay(const SegmentationData &v,
-                                                         vtkImageData *reference, const Task &task) {
+vtkSmartPointer<vtkImageData> ImageBridge::labelsForDisplay(const SegmentationData &v, vtkImageData *reference, const Task &task) {
     if (!v.image || !reference)
         return nullptr;
     task.check();
@@ -97,8 +95,7 @@ vtkSmartPointer<vtkImageData> ImageBridge::labelsForDisplay(const SegmentationDa
     execute(reslice.GetPointer(), task);
     return reslice->GetOutput();
 }
-SurfaceData SurfaceReconstructor::run(vtkImageData *image, const ReconstructionParameter &p,
-                                      const Task &task) const {
+SurfaceData SurfaceReconstructor::run(vtkImageData *image, const ReconstructionParameter &p, const Task &task) const {
     if (!image)
         throw std::runtime_error("No reconstruction image");
     const int *dimensions = image->GetDimensions();
@@ -113,8 +110,7 @@ SurfaceData SurfaceReconstructor::run(vtkImageData *image, const ReconstructionP
     out.mesh->DeepCopy(filter->GetOutput());
     return out;
 }
-SurfaceData SurfaceProcessor::run(const SurfaceData &input, const SurfaceProcessingParameter &p,
-                                  const Task &task) const {
+SurfaceData SurfaceProcessor::run(const SurfaceData &input, const SurfaceProcessingParameter &p, const Task &task) const {
     if (!input.mesh || p.smoothingIterations < 0 || p.smoothingIterations > 100 || p.reduction < 0 ||
         p.reduction >= 1)
         throw std::runtime_error("Invalid surface processing input");

@@ -63,3 +63,5 @@ QLabel { background: transparent; }
 #coordinateReadout { padding: 7px 12px; color: #405965; font-size: 12px; }
 #statistics { color: #405965; font-size: 12px; }
 QPushButton:disabled { color: #98a4aa; background: #e6ecef; }
+QPushButton#surfaceMode:checked, QPushButton#volumeMode:checked { background: #177b78; color: white; }
+QPushButton#sectionMode:checked { background: #177b78; color: white; }
