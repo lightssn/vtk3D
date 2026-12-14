@@ -6,20 +6,20 @@ TaskManager::TaskManager(QObject *parent) : QObject(parent), m_worker(new QObjec
     m_worker->moveToThread(&m_thread);
     connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
     m_thread.start();
-}
+    }
 TaskManager::~TaskManager() {
     cancel();
     m_thread.quit();
     m_thread.wait();
-}
+    }
 void TaskManager::cancel() {
     m_queue.clear();
     m_current.cancellation->store(true);
-}
+    }
 void TaskManager::submit(QString name, std::function<void(const Task &)> work, std::function<void()> complete) {
     m_queue.push_back({std::move(name), std::move(work), std::move(complete)});
     dispatch();
-}
+    }
 void TaskManager::dispatch() {
     if (m_running || m_finishing || m_queue.empty())
         return;
@@ -28,34 +28,31 @@ void TaskManager::dispatch() {
     m_running = true;
     m_current = Task{};
     m_current.progress = [this](int value, const QString &text) {
-        QMetaObject::invokeMethod(
-            this, [this, value, text] { emit progress(value, text); }, Qt::QueuedConnection);
-    };
+        QMetaObject::invokeMethod(this,
+            [this, value, text] { emit progress(value, text); },
+            Qt::QueuedConnection);
+        };
     emit started(entry.name);
     const Task task = m_current;
-    QMetaObject::invokeMethod(
-        m_worker,
-        [this, task, entry = std::move(entry)] {
-            QString error;
-            bool cancelled = false;
-            try {
-                task.check();
-                entry.work(task);
-                task.check();
-            } catch (const TaskCancelled &) {
-                cancelled = true;
-            } catch (const std::exception &ex) {
-                error = QString::fromUtf8(ex.what());
-            } catch (...) {
-                error = QStringLiteral("Unknown processing error");
+    QMetaObject::invokeMethod(m_worker, [this, task, entry = std::move(entry)] {
+        QString error;
+        bool cancelled = false;
+        try {
+            task.check();
+            entry.work(task);
+            task.check();
             }
-            QMetaObject::invokeMethod(
-                this,
-                [this, task, entry, error, cancelled] { finishTask(task, entry, error, cancelled); },
-                Qt::QueuedConnection);
-        },
-        Qt::QueuedConnection);
-}
+        catch (const TaskCancelled &) {
+            cancelled = true;
+            }
+        catch (const std::exception &ex) {
+            error = QString::fromUtf8(ex.what());
+            }
+        catch (...) {
+            error = QStringLiteral("Unknown processing error");
+            }
+        QMetaObject::invokeMethod(this, [this, task, entry, error, cancelled] { finishTask(task, entry, error, cancelled); }, Qt::QueuedConnection); }, Qt::QueuedConnection);
+    }
 
 void TaskManager::finishTask(const Task &task, const Entry &entry, const QString &error, bool cancelled) {
     m_running = false;
@@ -69,12 +66,13 @@ void TaskManager::finishTask(const Task &task, const Entry &entry, const QString
             if (entry.complete)
                 entry.complete();
             emit finished(entry.name + tr("完成"));
-        } catch (const std::exception &ex) {
+            }
+        catch (const std::exception &ex) {
             emit failed(QString::fromUtf8(ex.what()));
+            }
         }
-    }
     m_finishing = false;
     dispatch();
     if (!busy())
         emit idle();
-}
+    }
