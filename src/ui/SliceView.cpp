@@ -20,6 +20,9 @@
 #include <vtkImageActor.h>
 #include <vtkImageData.h>
 #include <vtkImageViewer2.h>
+#include <vtkImageResliceMapper.h>
+#include <vtkImageSlice.h>
+#include <vtkPlane.h>
 #include <vtkNew.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
@@ -33,6 +36,7 @@
 #include <vtkTextActor.h>
 #include <vtkTextProperty.h>
 #include <vtkMath.h>
+#include <vtkTransform.h>
 #include <vtkBillboardTextActor3D.h>
 
 SliceView::SliceView(const QString &title, int orientation, QWidget *parent) : QWidget(parent) {
@@ -62,12 +66,7 @@ SliceView::SliceView(const QString &title, int orientation, QWidget *parent) : Q
     m_viewer->SetRenderWindow(window);
     m_viewer->SetupInteractor(window->GetInteractor());
     m_viewer->SetSliceOrientation(orientation);
-    vtkNew<vtkImageData> placeholder;
-    placeholder->SetDimensions(1, 1, 1);
-    placeholder->AllocateScalars(VTK_FLOAT, 1);
-    placeholder->SetScalarComponentFromFloat(0, 0, 0, 0, 0);
-    m_viewer->SetInputData(placeholder);
-    m_viewer->GetImageActor()->SetVisibility(false);
+    setEmptyInput();
     m_crosshairData = vtkSmartPointer<vtkPolyData>::New();
     vtkNew<vtkPolyDataMapper> crosshairMapper;
     crosshairMapper->SetInputData(m_crosshairData);
@@ -121,6 +120,28 @@ SliceView::SliceView(const QString &title, int orientation, QWidget *parent) : Q
     m_overlay->GetProperty()->SetOpacity(0.35);
     m_viewer->GetRenderer()->AddActor(m_overlay);
 
+    m_slicePlane = vtkSmartPointer<vtkPlane>::New();
+    m_labelPlane = vtkSmartPointer<vtkPlane>::New();
+    auto setupSlice = [this](auto &mapper, auto &actor, vtkPlane *plane) {
+        mapper = vtkSmartPointer<vtkImageResliceMapper>::New();
+        mapper->SliceFacesCameraOff();
+        mapper->SliceAtFocalPointOff();
+        mapper->JumpToNearestSliceOff();
+        mapper->SetSlicePlane(plane);
+        actor = vtkSmartPointer<vtkImageSlice>::New();
+        actor->SetMapper(mapper);
+        actor->VisibilityOff();
+        m_viewer->GetRenderer()->AddViewProp(actor);
+    };
+    setupSlice(m_obliqueMapper, m_obliqueImage, m_slicePlane);
+    setupSlice(m_obliqueLabelMapper, m_obliqueLabels, m_labelPlane);
+    m_obliqueLabelMapper->SetInputConnection(m_labelColors->GetOutputPort());
+    m_obliqueLabels->GetProperty()->SetInterpolationTypeToNearest();
+    m_obliqueLabels->GetProperty()->SetOpacity(0.35);
+    m_obliqueLabels->PickableOff();
+    m_obliqueLabels->UseBoundsOff();
+    m_picker->AddPickList(m_obliqueImage);
+
     m_measurementData = vtkSmartPointer<vtkPolyData>::New();
     vtkNew<vtkPolyDataMapper> measurementMapper;
     measurementMapper->SetInputData(m_measurementData);
@@ -147,7 +168,7 @@ SliceView::SliceView(const QString &title, int orientation, QWidget *parent) : Q
         m_directions[i]->GetTextProperty()->SetJustificationToCentered();
         m_directions[i]->GetTextProperty()->SetVerticalJustificationToCentered();
     }
-    setMeasurementHint(tr("定位：左键点击 / 拖动 · 滚轮切片"));
+    setMeasurementHint(tr("定位：拖中心移动 · 拖交线旋转 · 滚轮切片"));
     m_renderTimer.setSingleShot(true);
     m_renderTimer.setInterval(16);
     connect(&m_renderTimer, &QTimer::timeout, this, [this] {
@@ -168,6 +189,15 @@ int SliceView::currentSlice() const {
     return m_viewer->GetSlice();
 }
 
+void SliceView::setEmptyInput() {
+    // vtkImageViewer2 需要有效输入来维护切片范围，空视图仅保留一个隐藏像素。
+    vtkNew<vtkImageData> placeholder;
+    placeholder->SetDimensions(1, 1, 1);
+    placeholder->AllocateScalars(VTK_FLOAT, 1);
+    placeholder->SetScalarComponentFromFloat(0, 0, 0, 0, 0);
+    m_viewer->GetImageActor()->VisibilityOff();
+    m_viewer->SetInputData(placeholder);
+}
 void SliceView::setImage(vtkImageData *image) {
     if (m_hasData && m_viewer->GetInput() == image)
         return;
@@ -176,7 +206,22 @@ void SliceView::setImage(vtkImageData *image) {
     clearMeasurements();
     m_draggingCursor = false;
     m_crosshair->VisibilityOff();
+    if (!image) {
+        m_hasData = false;
+        m_measurementPress = false;
+        m_renderTimer.stop();
+        m_obliqueMapper->SetInputData(nullptr);
+        m_obliqueImage->VisibilityOff();
+        m_patientCoordinates = false;
+        for (auto &text : m_directions) text->SetInput("");
+        setEmptyInput();
+        m_sliceLabel->setText(tr("未加载"));
+        m_widget->setToolTip({});
+        m_viewer->GetRenderWindow()->Render();
+        return;
+    }
     m_viewer->SetInputData(image);
+    m_obliqueMapper->SetInputData(image);
     m_viewer->GetImageActor()->SetVisibility(true);
     m_hasData = true;
     m_viewer->SetColorWindow(2000);
@@ -187,6 +232,11 @@ void SliceView::setImage(vtkImageData *image) {
 }
 
 void SliceView::updateLabel() {
+    if (m_oblique) {
+        m_sliceLabel->setText(tr("斜位联动"));
+        m_widget->setToolTip(tr("拖动十字线交线调整切面角度"));
+        return;
+    }
     m_sliceLabel->setText(tr("切片 %1 / %2").arg(m_viewer->GetSlice() + 1).arg(m_viewer->GetSliceMax() + 1));
     m_widget->setToolTip(QString("%1 / %2").arg(m_viewer->GetSlice() + 1).arg(m_viewer->GetSliceMax() + 1));
 }
@@ -210,7 +260,7 @@ bool SliceView::cursorVisible() const {
     return m_crosshair->GetVisibility() != 0;
 }
 
-void SliceView::setCursor(int x, int y, int z, bool visible) {
+void SliceView::setCursor(int x, int y, int z, bool visible, const MeasurementGeometry::Point *world) {
     if (!m_hasData)
         return;
     auto *image = m_viewer->GetInput();
@@ -219,25 +269,50 @@ void SliceView::setCursor(int x, int y, int z, bool visible) {
     int selected[3];
     for (int axis = 0; axis < 3; ++axis)
         selected[axis] = std::clamp(requested[axis], extent[2 * axis], extent[2 * axis + 1]);
-    if (m_haveCursor && std::equal(selected, selected + 3, m_cursor) && cursorVisible() == visible)
+    MeasurementGeometry::Point center;
+    if (world) center = *world;
+    else image->TransformIndexToPhysicalPoint(selected, center.data());
+    if (m_haveCursor && center == m_cursorWorld && cursorVisible() == visible)
         return;
-    const bool sliceChanged = !m_haveCursor || selected[m_orientation] != currentSlice();
+    const bool sliceChanged = !m_oblique && (!m_haveCursor || selected[m_orientation] != currentSlice());
     if (sliceChanged) endPointDrag(true);
     std::copy(selected, selected + 3, m_cursor);
+    m_cursorWorld = center;
     m_haveCursor = true;
     if (sliceChanged) m_pending.clear();
-    m_viewer->SetSlice(m_cursor[m_orientation]);
+    if (m_oblique) updateObliquePlane();
+    else m_viewer->SetSlice(m_cursor[m_orientation]);
+    updateCrosshair();
+    if (m_hasLabels && !m_oblique)
+        m_overlay->SetDisplayExtent(m_viewer->GetImageActor()->GetDisplayExtent());
+    m_crosshair->SetVisibility(visible);
+    updateLabel();
+    if (sliceChanged && !m_oblique) updateMeasurements();
+    scheduleRender();
+}
+
+void SliceView::updateCrosshair() {
+    auto *image = m_viewer->GetInput();
+    const double *bounds = image->GetBounds();
+    const auto &center = m_cursorWorld;
     auto *points = m_crosshairData->GetPoints();
     int line = 0;
     for (int axis = 0; axis < 3; ++axis) {
         if (axis == m_orientation)
             continue;
+        const auto &vector = m_basis[axis];
+        double first = -VTK_DOUBLE_MAX, last = VTK_DOUBLE_MAX;
+        for (int i = 0; i < 3; ++i) {
+            if (std::abs(vector[i]) < 1e-10) continue;
+            const double a = (bounds[2 * i] - center[i]) / vector[i];
+            const double b = (bounds[2 * i + 1] - center[i]) / vector[i];
+            first = std::max(first, std::min(a, b));
+            last = std::min(last, std::max(a, b));
+        }
         for (int end = 0; end < 2; ++end) {
-            int index[] = {m_cursor[0], m_cursor[1], m_cursor[2]};
-            index[axis] = extent[2 * axis + end];
-            double world[3];
-            image->TransformIndexToPhysicalPoint(index, world);
-            points->SetPoint(2 * line + end, world);
+            const double t = end ? last : first;
+            points->SetPoint(2 * line + end, center[0] + t * vector[0],
+                             center[1] + t * vector[1], center[2] + t * vector[2]);
         }
         ++line;
     }
@@ -250,17 +325,125 @@ void SliceView::setCursor(int x, int y, int z, bool visible) {
     m_crosshair->SetPosition(-offset * direction[0], -offset * direction[1], -offset * direction[2]);
     m_overlay->SetPosition(-offset * 0.5 * direction[0], -offset * 0.5 * direction[1], -offset * 0.5 * direction[2]);
     m_measurementActor->SetPosition(-offset * 2 * direction[0], -offset * 2 * direction[1], -offset * 2 * direction[2]);
-    if (m_hasLabels)
+}
+
+void SliceView::setSliceBasis(const std::array<std::array<double, 3>, 3> &basis, bool oblique) {
+    if (!m_hasData || (!m_oblique && !oblique)) return;
+    if (!oblique) m_rotating = false;
+    if (m_oblique != oblique) endPointDrag(true);
+    const auto oldNormal = m_basis[m_orientation];
+    m_basis = basis;
+    m_oblique = oblique;
+    const auto &normal = m_basis[m_orientation];
+    auto *renderer = m_viewer->GetRenderer();
+    auto *camera = renderer->GetActiveCamera();
+    if (oblique && oldNormal != normal) {
+        double axis[3];
+        vtkMath::Cross(oldNormal.data(), normal.data(), axis);
+        const double sine = vtkMath::Normalize(axis);
+        if (sine > 1e-12) {
+            const double angle = vtkMath::DegreesFromRadians(
+                std::atan2(sine, vtkMath::Dot(oldNormal.data(), normal.data())));
+            // 相机和切面绕定位点一起转，保留屏幕上的平移偏移和缩放。
+            vtkNew<vtkTransform> rotation;
+            rotation->PostMultiply();
+            rotation->Translate(-m_cursorWorld[0], -m_cursorWorld[1], -m_cursorWorld[2]);
+            rotation->RotateWXYZ(angle, axis);
+            rotation->Translate(m_cursorWorld.data());
+            double focal[3], position[3], up[3];
+            rotation->TransformPoint(camera->GetFocalPoint(), focal);
+            rotation->TransformPoint(camera->GetPosition(), position);
+            rotation->TransformVector(camera->GetViewUp(), up);
+            camera->SetFocalPoint(focal);
+            camera->SetPosition(position);
+            camera->SetViewUp(up);
+        }
+    } else if (!oblique) {
+        const double sign = m_orientation == 1 ? -1.0 : 1.0;
+        const auto &center = m_cursorWorld;
+        const double distance = camera->GetDistance();
+        double up[3] = {};
+        up[m_orientation == 2 ? 1 : 2] = 1;
+        camera->SetFocalPoint(center.data());
+        camera->SetPosition(center[0] + sign * distance * normal[0],
+                            center[1] + sign * distance * normal[1],
+                            center[2] + sign * distance * normal[2]);
+        camera->SetViewUp(up);
+        camera->OrthogonalizeViewUp();
+    }
+    m_viewer->GetImageActor()->SetVisibility(!oblique);
+    m_obliqueImage->SetVisibility(oblique);
+    m_obliqueImage->GetProperty()->SetColorWindow(m_viewer->GetColorWindow());
+    m_obliqueImage->GetProperty()->SetColorLevel(m_viewer->GetColorLevel());
+    if (oblique) updateObliquePlane();
+    else {
+        if (m_cursor[m_orientation] != currentSlice()) m_pending.clear();
+        m_viewer->SetSlice(m_cursor[m_orientation]);
+    }
+    updateCrosshair();
+    if (m_hasLabels && !oblique)
         m_overlay->SetDisplayExtent(m_viewer->GetImageActor()->GetDisplayExtent());
-    m_crosshair->SetVisibility(visible);
+    setOverlay(m_overlayVisible, int(std::lround(100 * m_overlay->GetProperty()->GetOpacity())));
     updateLabel();
-    if (sliceChanged) updateMeasurements();
-    scheduleRender();
+    updateMeasurements();
+    renderer->ResetCameraClippingRange();
+}
+
+void SliceView::updateObliquePlane() {
+    auto *image = m_viewer->GetInput();
+    const auto &center = m_cursorWorld;
+    double direction[3];
+    m_viewer->GetRenderer()->GetActiveCamera()->GetDirectionOfProjection(direction);
+    const auto &normal = m_basis[m_orientation];
+    m_slicePlane->SetNormal(normal[0], normal[1], normal[2]);
+    m_slicePlane->SetOrigin(center[0], center[1], center[2]);
+    const auto *spacing = image->GetSpacing();
+    const double offset = 0.005 * std::min({spacing[0], spacing[1], spacing[2]});
+    m_labelPlane->SetNormal(normal[0], normal[1], normal[2]);
+    m_labelPlane->SetOrigin(center[0] - offset * direction[0],
+                            center[1] - offset * direction[1], center[2] - offset * direction[2]);
+    m_viewer->GetRenderer()->ResetCameraClippingRange();
+}
+
+QPointF SliceView::screenPoint(const double *point) const {
+    auto *renderer = m_viewer->GetRenderer();
+    renderer->SetWorldPoint(point[0], point[1], point[2], 1);
+    renderer->WorldToDisplay();
+    const auto *display = renderer->GetDisplayPoint();
+    const double scale = m_widget->devicePixelRatioF();
+    return {display[0] / scale, m_widget->height() - (display[1] + 1) / scale};
+}
+
+bool SliceView::beginRotation(const QPointF &position) {
+    if (!cursorVisible()) return false;
+    const QPointF screenCenter = screenPoint(m_cursorWorld.data());
+    const QPointF radial = position - screenCenter;
+    if (std::hypot(radial.x(), radial.y()) < 18) return false;
+    auto *points = m_crosshairData->GetPoints();
+    for (int i = 0; i < 2; ++i) {
+        const QPointF a = screenPoint(points->GetPoint(2 * i));
+        const QPointF b = screenPoint(points->GetPoint(2 * i + 1));
+        const QPointF segment = b - a;
+        const double length2 = QPointF::dotProduct(segment, segment);
+        if (length2 <= 0) continue;
+        const double t = std::clamp(QPointF::dotProduct(position - a, segment) / length2, 0.0, 1.0);
+        const QPointF difference = position - (a + t * segment);
+        if (std::hypot(difference.x(), difference.y()) <= 5) {
+            m_rotationVector = radial;
+            m_rotating = true;
+            return true;
+        }
+    }
+    return false;
 }
 
 void SliceView::requestCursor(const QPointF &position) {
     MeasurementGeometry::Point world;
     if (!pick(position, world)) return;
+    if (m_oblique) {
+        emit obliqueCursorRequested(world[0], world[1], world[2], true);
+        return;
+    }
     double index[3];
     m_viewer->GetInput()->TransformPhysicalPointToContinuousIndex(world.data(), index);
     int selected[] = {int(std::lround(index[0])), int(std::lround(index[1])), int(std::lround(index[2]))};
@@ -275,6 +458,10 @@ bool SliceView::pick(const QPointF &position, MeasurementGeometry::Point &world)
         return false;
     double index[3];
     auto *image = m_viewer->GetInput();
+    if (m_oblique) {
+        m_slicePlane->ProjectPoint(m_picker->GetPickPosition(), world.data());
+        return true;
+    }
     image->TransformPhysicalPointToContinuousIndex(m_picker->GetPickPosition(), index);
     index[m_orientation] = currentSlice();
     image->TransformContinuousIndexToPhysicalPoint(index, world.data());
@@ -287,6 +474,11 @@ bool SliceView::eventFilter(QObject *object, QEvent *event) {
             auto *mouse = static_cast<QMouseEvent *>(event);
             if (mouse->button() == Qt::LeftButton && mouse->modifiers() == Qt::NoModifier) {
                 m_widget->setFocus();
+                if (m_tool == 0 && beginRotation(mouse->position())) return true;
+                if (m_oblique && m_tool != 0) {
+                    setMeasurementHint(tr("斜位模式用于阅片，重置视图后可继续测量"));
+                    return true;
+                }
                 if (m_tool == 3) {
                     m_measurementPress = true;
                     selectRegion(mouse->position());
@@ -315,6 +507,21 @@ bool SliceView::eventFilter(QObject *object, QEvent *event) {
                 m_rightScale = m_viewer->GetRenderer()->GetActiveCamera()->GetParallelScale();
                 return true;
             }
+        } else if (event->type() == QEvent::MouseMove && m_rotating) {
+            const QPointF radial = static_cast<QMouseEvent *>(event)->position() - screenPoint(m_cursorWorld.data());
+            if (std::hypot(radial.x(), radial.y()) >= 8) {
+                const double cross = m_rotationVector.x() * radial.y() - m_rotationVector.y() * radial.x();
+                const double dot = QPointF::dotProduct(m_rotationVector, radial);
+                const double angle = std::remainder(std::atan2(cross, dot), std::acos(-1.0));
+                m_rotationVector = radial;
+                if (std::abs(angle) > 1e-6)
+                    emit rotationRequested(m_orientation, m_orientation == 1 ? angle : -angle);
+            }
+            return true;
+        } else if (event->type() == QEvent::MouseButtonRelease && m_rotating &&
+                   static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+            m_rotating = false;
+            return true;
         } else if (event->type() == QEvent::MouseMove && m_rightPressed) {
             const auto delta = static_cast<QMouseEvent *>(event)->position() - m_rightStart;
             m_rightMoved = m_rightMoved || delta.manhattanLength() >= QApplication::startDragDistance();
@@ -328,7 +535,7 @@ bool SliceView::eventFilter(QObject *object, QEvent *event) {
             return true;
         } else if (event->type() == QEvent::MouseButtonRelease && m_rightPressed && static_cast<QMouseEvent *>(event)->button() == Qt::RightButton) {
             m_rightPressed = false;
-            if (!m_rightMoved && m_tool != 0) finishMeasurement();
+            if (!m_rightMoved && !m_oblique && m_tool != 0) finishMeasurement();
             return true;
 
         } else if (event->type() == QEvent::MouseMove && m_dragPoint >= 0) {
@@ -357,6 +564,8 @@ bool SliceView::eventFilter(QObject *object, QEvent *event) {
             }
         } else if (event->type() == QEvent::KeyPress) {
             const int key = static_cast<QKeyEvent *>(event)->key();
+            if (m_oblique && (key == Qt::Key_Backspace || key == Qt::Key_Return || key == Qt::Key_Enter))
+                return true;
             if (key == Qt::Key_Escape) {
                 if (m_dragPoint >= 0) endPointDrag(true);
                 else m_pending.clear();
@@ -369,6 +578,7 @@ bool SliceView::eventFilter(QObject *object, QEvent *event) {
         } else if (event->type() == QEvent::FocusOut) {
             endPointDrag(true);
             m_rightPressed = false;
+            m_rotating = false;
         } else if (event->type() == QEvent::Wheel) {
             endPointDrag(true);
             m_dragTimer.stop();
@@ -377,7 +587,25 @@ bool SliceView::eventFilter(QObject *object, QEvent *event) {
             if (delta == 0)
                 return true;
             int selected[] = {m_cursor[0], m_cursor[1], m_cursor[2]};
-            selected[m_orientation] = std::clamp(currentSlice() + (delta > 0 ? 1 : -1),
+            const int step = delta > 0 ? 1 : -1;
+            if (m_oblique) {
+                auto *image = m_viewer->GetInput();
+                const auto *spacing = image->GetSpacing();
+                const auto *bounds = image->GetBounds();
+                double distance = std::min({spacing[0], spacing[1], spacing[2]});
+                const auto &normal = m_basis[m_orientation];
+                for (int i = 0; i < 3; ++i) {
+                    const double direction = step * normal[i];
+                    if (std::abs(direction) < 1e-10) continue;
+                    const double limit = bounds[2 * i + (direction > 0)] - m_cursorWorld[i];
+                    distance = std::min(distance, std::max(0.0, limit / direction));
+                }
+                emit obliqueCursorRequested(m_cursorWorld[0] + step * distance * normal[0],
+                                            m_cursorWorld[1] + step * distance * normal[1],
+                                            m_cursorWorld[2] + step * distance * normal[2], false);
+                return true;
+            }
+            selected[m_orientation] = std::clamp(currentSlice() + step,
                                                  m_viewer->GetSliceMin(), m_viewer->GetSliceMax());
             emit cursorRequested(selected[0], selected[1], selected[2], false);
             return true;
@@ -393,19 +621,23 @@ void SliceView::setLabels(vtkImageData *labels) {
     m_hasLabels = labels != nullptr;
     m_labelColors->SetInputData(labels);
     if (labels) m_overlay->SetDisplayExtent(m_viewer->GetImageActor()->GetDisplayExtent());
-    m_overlay->SetVisibility(m_hasLabels && m_overlayVisible);
+    m_overlay->SetVisibility(!m_oblique && m_hasLabels && m_overlayVisible);
+    m_obliqueLabels->SetVisibility(m_oblique && m_hasLabels && m_overlayVisible);
     scheduleRender();
 }
 void SliceView::setOverlay(bool visible, int opacity) {
     m_overlayVisible = visible;
-    m_overlay->SetVisibility(m_hasLabels && visible);
+    m_overlay->SetVisibility(!m_oblique && m_hasLabels && visible);
+    m_obliqueLabels->SetVisibility(m_oblique && m_hasLabels && visible);
     m_overlay->GetProperty()->SetOpacity(std::clamp(opacity, 0, 100) / 100.0);
+    m_obliqueLabels->GetProperty()->SetOpacity(m_overlay->GetProperty()->GetOpacity());
     scheduleRender();
 }
 void SliceView::setTool(int tool) {
     endPointDrag(true);
     m_tool = tool;
     m_draggingCursor = false;
+    m_rotating = false;
     m_dragTimer.stop();
     m_pending.clear();
     updateMeasurements();
@@ -610,6 +842,14 @@ void SliceView::commitMeasurement(Measurement measurement) {
     emit measurementChanged(m_measurements.back().text);
 }
 void SliceView::updateMeasurements() {
+    if (m_oblique) {
+        for (const auto &measurement : m_measurements) measurement.label->VisibilityOff();
+        m_measurementActor->VisibilityOff();
+        setMeasurementHint(m_tool == 0 ? tr("定位：拖中心移动 · 拖交线旋转 · 滚轮切片")
+                                       : tr("斜位模式用于阅片，重置视图后可继续测量"));
+        scheduleRender();
+        return;
+    }
     vtkNew<vtkPoints> points;
     vtkNew<vtkCellArray> lines, vertices;
     auto append = [&](const std::vector<MeasurementGeometry::Point> &path, bool closed, bool handles = true) {
@@ -641,7 +881,7 @@ void SliceView::updateMeasurements() {
     m_measurementData->SetVerts(vertices);
     m_measurementActor->GetProperty()->SetPointSize(6);
     m_measurementActor->SetVisibility(points->GetNumberOfPoints() != 0);
-    QString hint = m_tool == 0 ? tr("定位：左键拖动 · 滚轮切片 · 右键拖动缩放") : m_tool == 1 ?
+    QString hint = m_tool == 0 ? tr("定位：拖中心移动 · 拖交线旋转 · 滚轮切片") : m_tool == 1 ?
         tr("测距：依次点击两点 · Esc 取消") : m_tool == 3 ?
         tr("魔术棒：点击像素选取灰度 ±%1 内的四邻域连通区域").arg(m_wandTolerance) :
         tr("面积：依次点选 · 右键 / Enter 闭合 · Esc 取消");

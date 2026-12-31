@@ -51,7 +51,10 @@ void TaskManager::dispatch() {
         catch (...) {
             error = QStringLiteral("Unknown processing error");
             }
-        QMetaObject::invokeMethod(this, [this, task, entry, error, cancelled] { finishTask(task, entry, error, cancelled); }, Qt::QueuedConnection); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this,
+            [this, task, entry, error, cancelled] { finishTask(task, entry, error, cancelled); },
+            Qt::QueuedConnection); },
+        Qt::QueuedConnection);
     }
 
 void TaskManager::finishTask(const Task &task, const Entry &entry, const QString &error, bool cancelled) {

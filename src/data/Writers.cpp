@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QUuid>
+#include <type_traits>
 #include <itkImageFileReader.h>
 #include <itkImageFileWriter.h>
 #include <vtkNew.h>
@@ -64,11 +65,14 @@ void ProjectRepository::save(const ProjectData &project, const QString &path) co
     QJsonObject json;
     json["version"] = 1;
     json["assets"] = folder;
-    auto writer = itk::ImageFileWriter<VolumeImage>::New();
-    writer->SetInput(project.volume.image);
-    writer->SetFileName(assets.filePath("volume.mha").toUtf8().constData());
-    writer->UseCompressionOn();
-    writer->Update();
+    project.volume.visit([&](auto *image) {
+        using Image = std::remove_pointer_t<decltype(image)>;
+        auto writer = itk::ImageFileWriter<Image>::New();
+        writer->SetInput(image);
+        writer->SetFileName(assets.filePath("volume.mha").toUtf8().constData());
+        writer->UseCompressionOn();
+        writer->Update();
+    });
     json["source"] = project.volume.source;
     json["patientCoordinates"] = project.volume.patientCoordinates;
     json["processing"] = project.processing;

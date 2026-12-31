@@ -30,6 +30,10 @@
 #include <vtkImageProperty.h>
 #include <vtkImageResliceMapper.h>
 #include <vtkImageSlice.h>
+#include <vtkInteractorStyleTrackballCamera.h>
+#include <vtkMath.h>
+#include <vtkObjectFactory.h>
+#include <vtkRenderWindowInteractor.h>
 #include <vtkImplicitPlaneRepresentation.h>
 #include <vtkImplicitPlaneWidget2.h>
 #include <vtkPlane.h>
@@ -42,6 +46,55 @@
 #include <vtkTextProperty.h>
 #include <algorithm>
 #include <cmath>
+
+namespace {
+class UprightCameraStyle final : public vtkInteractorStyleTrackballCamera {
+  public:
+    static UprightCameraStyle *New();
+    vtkTypeMacro(UprightCameraStyle, vtkInteractorStyleTrackballCamera);
+
+    void Rotate() override {
+        auto *renderer = this->CurrentRenderer;
+        if (!renderer) return;
+        const int *size = renderer->GetSize();
+        if (size[0] <= 0 || size[1] <= 0) return;
+        const int *mouse = this->Interactor->GetEventPosition();
+        const int *previous = this->Interactor->GetLastEventPosition();
+        auto *camera = renderer->GetActiveCamera();
+        const auto *focal = camera->GetFocalPoint();
+        const auto *position = camera->GetPosition();
+        const double x = position[0] - focal[0];
+        const double y = position[1] - focal[1];
+        const double z = position[2] - focal[2];
+        const double horizontal = std::hypot(x, y);
+        const double radius = std::hypot(horizontal, z);
+        const double speed = vtkMath::RadiansFromDegrees(20.0 * this->MotionFactor);
+        const double yaw = std::atan2(y, x) - speed * (mouse[0] - previous[0]) / size[0];
+        const double limit = vtkMath::RadiansFromDegrees(89.0);
+        // 限制俯仰，避免越过极点时画面翻转。
+        const double pitch = std::clamp(std::atan2(z, horizontal) -
+            speed * (mouse[1] - previous[1]) / size[1], -limit, limit);
+        const double planarRadius = radius * std::cos(pitch);
+        camera->SetPosition(focal[0] + planarRadius * std::cos(yaw),
+                            focal[1] + planarRadius * std::sin(yaw),
+                            focal[2] + radius * std::sin(pitch));
+        camera->SetViewUp(0, 0, 1);
+        if (this->AutoAdjustCameraClippingRange) renderer->ResetCameraClippingRange();
+        if (this->Interactor->GetLightFollowCamera()) renderer->UpdateLightsGeometryToFollowCamera();
+        this->Interactor->Render();
+    }
+
+    void Spin() override {}
+};
+vtkStandardNewMacro(UprightCameraStyle);
+
+void setFrontCamera(vtkCamera *camera) {
+    const auto *focal = camera->GetFocalPoint();
+    camera->SetPosition(focal[0], focal[1] - camera->GetDistance(), focal[2]);
+    camera->SetViewUp(0, 0, 1);
+}
+}
+
 SurfaceView::SurfaceView(QWidget *parent) : QWidget(parent) {
     setObjectName("viewportCard");
     auto *layout = new QVBoxLayout(this);
@@ -69,7 +122,8 @@ SurfaceView::SurfaceView(QWidget *parent) : QWidget(parent) {
         modeButtons->addButton(button);
         headerLayout->addWidget(button);
     }
-    m_surfaceButton->setChecked(true);
+    m_surfaceButton->setEnabled(false);
+    m_surfaceButton->setToolTip(tr("应用处理与重建后可查看表面"));
     m_volumeButton->setEnabled(false);
     m_sectionButton = new QPushButton(tr("截面"), header);
     m_sectionButton->setObjectName("sectionMode");
@@ -126,6 +180,10 @@ SurfaceView::SurfaceView(QWidget *parent) : QWidget(parent) {
     widget->setRenderWindow(m_window);
     m_renderer = vtkSmartPointer<vtkRenderer>::New();
     m_window->AddRenderer(m_renderer);
+    vtkNew<UprightCameraStyle> cameraStyle;
+    cameraStyle->SetDefaultRenderer(m_renderer);
+    widget->interactor()->SetInteractorStyle(cameraStyle);
+    setFrontCamera(m_renderer->GetActiveCamera());
     m_volumeMapper = vtkSmartPointer<vtkGPUVolumeRayCastMapper>::New();
     m_volumeColor = vtkSmartPointer<vtkColorTransferFunction>::New();
     m_volumeOpacity = vtkSmartPointer<vtkPiecewiseFunction>::New();
@@ -175,6 +233,7 @@ SurfaceView::SurfaceView(QWidget *parent) : QWidget(parent) {
         vtkNew<vtkPolyDataMapper> mapper;
         mapper->ScalarVisibilityOff();
         m_actors[i]->SetMapper(mapper);
+        m_actors[i]->VisibilityOff();
         m_actors[i]->GetProperty()->SetColor(i ? 0.92 : 0.94, i ? 0.9 : 0.68, i ? 0.78 : 0.56);
         m_actors[i]->GetProperty()->SetOpacity(i ? 1 : 0.34);
         m_renderer->AddActor(m_actors[i]);
@@ -305,8 +364,16 @@ void SurfaceView::updateAxes() {
 }
 void SurfaceView::setSurfaces(vtkPolyData *skin, vtkPolyData *bone) {
     m_cursor->VisibilityOff();
-    vtkPolyDataMapper::SafeDownCast(m_actors[0]->GetMapper())->SetInputData(skin);
-    vtkPolyDataMapper::SafeDownCast(m_actors[1]->GetMapper())->SetInputData(bone);
+    vtkPolyData *layers[] = {skin, bone};
+    bool hasSurface = false;
+    for (int i = 0; i < 2; ++i) {
+        if (!layers[i]) m_actors[i]->ReleaseGraphicsResources(m_window);
+        vtkPolyDataMapper::SafeDownCast(m_actors[i]->GetMapper())->SetInputData(layers[i]);
+        hasSurface |= layers[i] && layers[i]->GetNumberOfCells() > 0;
+    }
+    m_surfaceButton->setEnabled(hasSurface);
+    const bool useVolume = !hasSurface && m_volumeButton->isEnabled();
+    setVolumeMode(useVolume);
     scheduleRender();
 }
 void SurfaceView::setVolumeImage(vtkImageData *image, int presetGrayOffset) {
@@ -314,7 +381,14 @@ void SurfaceView::setVolumeImage(vtkImageData *image, int presetGrayOffset) {
     m_volumeImage = image;
     m_defaultGrayOffset = presetGrayOffset;
     m_grayOffset->setValue(presetGrayOffset);
-    m_volumeMapper->SetInputData(image);
+    if (!image) {
+        // GPU 映射器缓存体纹理与变换后的输入。丢弃旧映射器以释放两者。
+        m_volumeMapper->ReleaseGraphicsResources(m_window);
+        m_volumeMapper = vtkSmartPointer<vtkGPUVolumeRayCastMapper>::New();
+        m_volume->SetMapper(m_volumeMapper);
+    } else {
+        m_volumeMapper->SetInputData(image);
+    }
     m_sectionMapper->SetInputData(image);
     const bool hasVolume = image && image->GetDataDimension() == 3;
     m_volumeButton->setEnabled(hasVolume);
@@ -323,6 +397,7 @@ void SurfaceView::setVolumeImage(vtkImageData *image, int presetGrayOffset) {
     else resetSection();
     if (!hasVolume) setVolumeMode(false);
     if (image) {
+        setFrontCamera(m_renderer->GetActiveCamera());
         // 用影像范围初始化相机，导入后立即切换也能看到完整体数据。
         m_renderer->ResetCamera(image->GetBounds());
         m_renderer->ResetCameraClippingRange(image->GetBounds());
@@ -376,25 +451,25 @@ void SurfaceView::updateSectionVisibility() {
 }
 
 void SurfaceView::setVolumeMode(bool enabled) {
-    if (m_volumeMode == enabled) return;
-    if (enabled) {
+    if (enabled && !m_volumeMode) {
         m_widget->makeCurrent();
         const bool supported = m_widget->isValid() &&
             m_volumeMapper->IsRenderSupported(m_window, m_volume->GetProperty());
         m_widget->doneCurrent();
         if (!supported) {
-            m_surfaceButton->setChecked(true);
+            m_volumeButton->setChecked(false);
+            m_surfaceButton->setChecked(m_surfaceButton->isEnabled());
             QMessageBox::warning(this, tr("体渲染"), tr("当前图形环境不支持 GPU 体渲染。"));
             return;
         }
     }
     m_volumeMode = enabled;
-    m_surfaceButton->setChecked(!enabled);
+    m_surfaceButton->setChecked(!enabled && m_surfaceButton->isEnabled());
     m_volumeButton->setChecked(enabled);
     m_volumeControls->setVisible(enabled);
     m_volume->SetVisibility(enabled);
     for (int i = 0; i < 2; ++i)
-        m_actors[i]->SetVisibility(!enabled && m_layerVisible[i]);
+        setLayerVisible(i, m_layerVisible[i]);
     m_renderer->ResetCameraClippingRange();
     scheduleRender();
 }
@@ -433,7 +508,8 @@ void SurfaceView::updateVolumePreset() {
 }
 void SurfaceView::setLayerVisible(int layer, bool visible) {
     m_layerVisible[layer] = visible;
-    m_actors[layer]->SetVisibility(!m_volumeMode && visible);
+    auto *mapper = vtkPolyDataMapper::SafeDownCast(m_actors[layer]->GetMapper());
+    m_actors[layer]->SetVisibility(!m_volumeMode && visible && mapper->GetInput());
     scheduleRender();
 }
 void SurfaceView::setOpacity(int layer, int percent) {
@@ -445,6 +521,7 @@ void SurfaceView::setDarkTheme(bool dark) {
     scheduleRender();
 }
 void SurfaceView::resetCamera() {
+    setFrontCamera(m_renderer->GetActiveCamera());
     m_renderer->ResetCamera();
     m_renderer->ResetCameraClippingRange();
     scheduleRender();

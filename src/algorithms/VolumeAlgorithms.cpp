@@ -1,6 +1,8 @@
 #include "ImagingAlgorithms.h"
 #include "foundation/ItkTask.h"
 #include <cmath>
+#include <itkCastImageFilter.h>
+#include <type_traits>
 #include <itkBinaryBallStructuringElement.h>
 #include <itkBinaryMorphologicalClosingImageFilter.h>
 #include <itkBinaryThresholdImageFilter.h>
@@ -17,10 +19,29 @@
 #include <itkTranslationTransform.h>
 
 
+namespace {
+VolumeImage::Pointer floatImage(const VolumeData &volume, const Task &task) {
+    task.check();
+    return volume.visit([&](auto *image) -> VolumeImage::Pointer {
+        using Input = std::remove_pointer_t<decltype(image)>;
+        if constexpr (std::is_same_v<Input, VolumeImage>) {
+            return image;
+        } else {
+            auto cast = itk::CastImageFilter<Input, VolumeImage>::New();
+            cast->SetInput(image);
+            updateWithTask(cast.GetPointer(), task);
+            VolumeImage::Pointer output = cast->GetOutput();
+            output->DisconnectPipeline();
+            return output;
+        }
+    });
+}
+}
+
 VolumeData VolumePreprocessor::run(const VolumeData &input, const PreprocessingParameter &p, const Task &task) const {
     if (!input.image)
         throw std::runtime_error("No input volume");
-    VolumeData out = input;
+    auto working = floatImage(input, task);
     if (p.medianRadius > 8)
         throw std::runtime_error("Median radius must be <= 8");
     if (p.medianRadius) {
@@ -30,10 +51,10 @@ VolumeData VolumePreprocessor::run(const VolumeData &input, const PreprocessingP
         Filter::InputSizeType radius;
         radius.Fill(p.medianRadius);
         filter->SetRadius(radius);
-        filter->SetInput(input.image);
+        filter->SetInput(working);
         updateWithTask(filter.GetPointer(), task);
-        out.image = filter->GetOutput();
-        out.image->DisconnectPipeline();
+        working = filter->GetOutput();
+        working->DisconnectPipeline();
     }
     if (p.isotropicSpacing < 0 || !std::isfinite(p.isotropicSpacing))
         throw std::runtime_error("Invalid spacing");
@@ -41,14 +62,14 @@ VolumeData VolumePreprocessor::run(const VolumeData &input, const PreprocessingP
         task.report(25, "ITK resampling");
         using Filter = itk::ResampleImageFilter<VolumeImage, VolumeImage>;
         auto filter = Filter::New();
-        filter->SetInput(out.image);
-        auto spacing = out.image->GetSpacing();
+        filter->SetInput(working);
+        auto spacing = working->GetSpacing();
         spacing.Fill(p.isotropicSpacing);
-        auto size = out.image->GetLargestPossibleRegion().GetSize();
+        auto size = working->GetLargestPossibleRegion().GetSize();
         double voxels = 1;
         //计算每维新像素数
         for (unsigned i = 0; i < 3; ++i) {
-            const double dimension = std::ceil((size[i] - 1) * out.image->GetSpacing()[i] / spacing[i]) + 1;
+            const double dimension = std::ceil((size[i] - 1) * working->GetSpacing()[i] / spacing[i]) + 1;
             voxels *= dimension;
             if (!std::isfinite(voxels) || dimension < 1 || voxels > 256.0 * 1024 * 1024)
                 throw std::runtime_error("Resampling exceeds 256M voxels; increase output spacing");
@@ -56,14 +77,14 @@ VolumeData VolumePreprocessor::run(const VolumeData &input, const PreprocessingP
         }
         filter->SetSize(size);
         filter->SetOutputSpacing(spacing);
-        filter->SetOutputOrigin(out.image->GetOrigin());
-        filter->SetOutputDirection(out.image->GetDirection());
+        filter->SetOutputOrigin(working->GetOrigin());
+        filter->SetOutputDirection(working->GetDirection());
         filter->SetTransform(itk::IdentityTransform<double, 3>::New());
         updateWithTask(filter.GetPointer(), task);
-        out.image = filter->GetOutput();
-        out.image->DisconnectPipeline();
+        working = filter->GetOutput();
+        working->DisconnectPipeline();
     }
-    return out;
+    return {working, input.source, input.patientCoordinates};
 }
 
 SegmentationData VolumeSegmenter::run(const VolumeData &input, const SegmentationParameter &p, const Task &task) const {
@@ -72,7 +93,7 @@ SegmentationData VolumeSegmenter::run(const VolumeData &input, const Segmentatio
     task.report(35, "ITK threshold segmentation");
     using Threshold = itk::BinaryThresholdImageFilter<VolumeImage, LabelImage>;
     auto threshold = Threshold::New();
-    threshold->SetInput(input.image);
+    threshold->SetInput(floatImage(input, task));
     threshold->SetLowerThreshold(p.lower);
     threshold->SetUpperThreshold(p.upper);
     threshold->SetInsideValue(1);
@@ -133,8 +154,10 @@ VolumeData VolumeRegistrator::run(const VolumeData &fixed, const VolumeData &mov
     optimizer->SetMinimumStepLength(0.001);
     optimizer->SetNumberOfIterations(p.iterations);
     auto registration = Registration::New();
-    registration->SetFixedImage(fixed.image);
-    registration->SetMovingImage(moving.image);
+    const auto fixedImage = floatImage(fixed, task);
+    const auto movingImage = fixed.image == moving.image ? fixedImage : floatImage(moving, task);
+    registration->SetFixedImage(fixedImage);
+    registration->SetMovingImage(movingImage);
     registration->SetMetric(itk::MeanSquaresImageToImageMetricv4<VolumeImage, VolumeImage>::New());
     registration->SetOptimizer(optimizer);
     registration->SetInitialTransform(transform);
@@ -153,8 +176,8 @@ VolumeData VolumeRegistrator::run(const VolumeData &fixed, const VolumeData &mov
     optimizer->AddObserver(itk::IterationEvent(), observer);
     updateWithTask(registration.GetPointer(), task);
     auto resample = itk::ResampleImageFilter<VolumeImage, VolumeImage>::New();
-    resample->SetInput(moving.image);
-    resample->SetReferenceImage(fixed.image);
+    resample->SetInput(movingImage);
+    resample->SetReferenceImage(fixedImage);
     resample->UseReferenceImageOn();
     resample->SetTransform(transform);
     resample->SetDefaultPixelValue(-1024);

@@ -2,6 +2,8 @@
 #include <cmath>
 #include <cstring>
 #include <vtkCallbackCommand.h>
+#include <vtkAOSDataArrayTemplate.h>
+#include <vtkTypeTraits.h>
 #include <vtkFlyingEdges3D.h>
 #include <vtkImageReslice.h>
 #include <vtkMatrix3x3.h>
@@ -26,7 +28,7 @@ template <class Filter> void execute(Filter *filter, const Task &task) {
     if (filter->GetErrorCode())
         throw std::runtime_error("VTK processing failed");
 }
-template <class Image> vtkSmartPointer<vtkImageData> convert(const Image *image, int type) {
+template <class Image> vtkSmartPointer<vtkImageData> convert(const Image *image, bool share = false) {
     if (!image)
         throw std::runtime_error("No image to convert");
     auto result = vtkSmartPointer<vtkImageData>::New();
@@ -42,20 +44,34 @@ template <class Image> vtkSmartPointer<vtkImageData> convert(const Image *image,
         for (int j = 0; j < 3; ++j)
             direction->SetElement(i, j, image->GetDirection()[i][j]);
     result->SetDirectionMatrix(direction);
-    result->AllocateScalars(type, 1);
-    std::memcpy(result->GetScalarPointer(), image->GetBufferPointer(), image->GetLargestPossibleRegion().GetNumberOfPixels() * sizeof(typename Image::PixelType));
-    return result; // Owned copy: no ITK pipeline lifetime dependency.
+    using Pixel = typename Image::PixelType;
+    const auto count = image->GetLargestPossibleRegion().GetNumberOfPixels();
+    if (share) {
+        // Only the display path borrows pixels. Keep the ITK owner alive with the VTK array.
+        vtkNew<vtkAOSDataArrayTemplate<Pixel>> scalars;
+        scalars->SetArray(const_cast<Pixel *>(image->GetBufferPointer()), count, 1);
+        vtkNew<vtkCallbackCommand> owner;
+        owner->SetClientData(new typename Image::ConstPointer(image));
+        owner->SetClientDataDeleteCallback([](void *p) { delete static_cast<typename Image::ConstPointer *>(p); });
+        scalars->AddObserver(vtkCommand::DeleteEvent, owner);
+        result->GetPointData()->SetScalars(scalars);
+    } else {
+        result->AllocateScalars(vtkTypeTraits<Pixel>::VTK_TYPE_ID, 1);
+        std::memcpy(result->GetScalarPointer(), image->GetBufferPointer(), count * sizeof(Pixel));
+    }
+    return result;
 }
 } // namespace
 vtkSmartPointer<vtkImageData> ImageBridge::toVtk(const VolumeData &v) {
-    return convert(v.image.GetPointer(), VTK_FLOAT);
+    return v.visit([](auto *image) { return convert(image); });
 }
 vtkSmartPointer<vtkImageData> ImageBridge::toVtk(const SegmentationData &v) {
-    return convert(v.image.GetPointer(), VTK_UNSIGNED_SHORT);
+    return convert(v.image.GetPointer());
 }
 vtkSmartPointer<vtkImageData> ImageBridge::forDisplay(const VolumeData &v, const Task &task) {
     task.check();
-    auto input = toVtk(v);
+    auto input = v.visit([](auto *image) { return convert(image, true); });
+    if (input->GetDirectionMatrix()->IsIdentity()) return input;
     double bounds[6];
     input->GetBounds(bounds);
     const auto *spacing = input->GetSpacing();

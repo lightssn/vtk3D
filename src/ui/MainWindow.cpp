@@ -1,25 +1,92 @@
 #include "MainWindow.h"
 #include "ThemeManager.h"
 #include "foundation/Logger.h"
+#include "foundation/Settings.h"
+#include <QAction>
 #include "ui/FourViewer.h"
 #include "ui/ParameterPanel.h"
 #include "ui/AnalysisBar.h"
 #include <QVBoxLayout>
 #include "algorithms/ImagingAlgorithms.h"
 #include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
-#include <QInputDialog>
 #include <QLabel>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QProgressBar>
+#include <QPushButton>
 #include <QScrollArea>
 #include <QStatusBar>
 #include <QTimer>
 #include <QCloseEvent>
+
+namespace {
+// 每种操作只保存目录，取消选择时沿用原位置。
+QString selectPath(QWidget *parent, const QString &key, const QString &title,
+                   const QString &filter = {}, const QString &defaultName = {}) {
+    const QString setting = QStringLiteral("dialogs/") + key;
+    Settings settings;
+    QString folder = settings.value(setting).toString();
+    if (folder.isEmpty() || !QDir(folder).exists())
+        folder = (key == "image" || key == "dicom") ? QDir("data").absolutePath() : QDir::currentPath();
+
+    QString path;
+    if (filter.isEmpty())
+        path = QFileDialog::getExistingDirectory(parent, title, folder);
+    else if (defaultName.isEmpty())
+        path = QFileDialog::getOpenFileName(parent, title, folder, filter);
+    else
+        path = QFileDialog::getSaveFileName(parent, title, QDir(folder).filePath(defaultName), filter);
+
+    if (!path.isEmpty())
+        settings.setValue(setting, filter.isEmpty() ? path : QFileInfo(path).absolutePath());
+    return path;
+}
+
+QString chooseDicomSeries(QWidget *parent, const QList<DicomSeriesInfo> &series) {
+    QDialog dialog(parent);
+    dialog.setWindowTitle(QObject::tr("选择序列"));
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *filter = new QCheckBox(QObject::tr("仅显示体数据"), &dialog);
+    filter->setObjectName("dicomVolumeOnly");
+    filter->setChecked(true);
+    auto *options = new QComboBox(&dialog);
+    options->setObjectName("dicomSeriesOptions");
+    auto *empty = new QLabel(QObject::tr("没有符合条件的序列。取消勾选可查看全部。"), &dialog);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(filter);
+    layout->addWidget(options);
+    layout->addWidget(empty);
+    layout->addWidget(buttons);
+    auto refresh = [&] {
+        const auto selected = options->currentData().toString();
+        options->clear();
+        for (const auto &entry : series) {
+            if (filter->isChecked() && !entry.isVolume) continue;
+            const auto title = entry.description.isEmpty() ? entry.uid : entry.description;
+            options->addItem(QObject::tr("%1 · %2 个文件").arg(title).arg(entry.imageCount), entry.uid);
+        }
+        const int index = options->findData(selected);
+        if (index >= 0) options->setCurrentIndex(index);
+        const bool hasOptions = options->count() > 0;
+        options->setEnabled(hasOptions);
+        empty->setVisible(!hasOptions);
+        buttons->button(QDialogButtonBox::Ok)->setEnabled(hasOptions);
+    };
+    QObject::connect(filter, &QCheckBox::toggled, &dialog, refresh);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    refresh();
+    return dialog.exec() == QDialog::Accepted ? options->currentData().toString() : QString{};
+}
+}
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_theme(new ThemeManager(this)) {
     auto *root = new QWidget(this);
@@ -68,18 +135,33 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_theme(new Theme
     m_progress->hide();
     auto *file = menus->addMenu(tr("文件"));
     auto *importAction = file->addAction(tr("导入影像…"), this, [this] {
-        const auto path =
-            QFileDialog::getOpenFileName(this, tr("导入影像"), "data",
-                                         tr("影像 (*.mhd *.mha *.nrrd *.nhdr *.nii *.nii.gz);;所有文件 (*)"));
+        if (m_tasks.busy()) return;
+        const auto path = selectPath(this, "image", tr("导入影像"),
+                                     tr("影像 (*.mhd *.mha *.nrrd *.nhdr *.nii *.nii.gz);;所有文件 (*)"));
         if (!path.isEmpty())
             importPath(path);
     });
     connect(m_parameters, &ParameterPanel::importRequested, importAction, &QAction::trigger);
     file->addAction(tr("导入 DICOM 目录…"), this, [this] {
-        const auto path = QFileDialog::getExistingDirectory(this, tr("DICOM 目录"));
+        if (m_tasks.busy()) return;
+        const auto path = selectPath(this, "dicom", tr("DICOM 目录"));
         if (!path.isEmpty())
             importPath(path);
     });
+    auto *clearAction = file->addAction(tr("清空当前数据"), this, [this] {
+        if (!hasData() || m_tasks.busy()) return;
+        m_displayImage = nullptr;
+        m_displayLabels = nullptr;
+        m_project.replace({});
+    });
+    clearAction->setObjectName("clearData");
+    clearAction->setEnabled(false);
+    connect(&m_project, &ProjectService::changed, this, [this, clearAction] {
+        clearAction->setEnabled(hasData() && !m_tasks.busy());
+    });
+    connect(&m_tasks, &TaskManager::started, clearAction, [clearAction] { clearAction->setEnabled(false); });
+    connect(&m_tasks, &TaskManager::idle, this, [this, clearAction] { clearAction->setEnabled(hasData()); });
+    file->addSeparator();
     file->addAction(tr("打开项目…"), this, &MainWindow::openProject);
     file->addAction(tr("保存项目…"), this, &MainWindow::saveProject);
     file->addAction(tr("导出皮肤模型…"), this, [this] { exportSurface(true); });
@@ -87,8 +169,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_theme(new Theme
     file->addAction(tr("导出分割标签…"), this, [this] {
         if (!hasData() || m_tasks.busy())
             return;
-        const auto path = QFileDialog::getSaveFileName(this, tr("导出标签"), "labels.mha",
-                                                       tr("标签影像 (*.mha *.nii.gz *.nrrd)"));
+        if (!m_project.data().segmentation.image) {
+            m_status->setText(tr("请先应用处理与重建，生成分割标签"));
+            return;
+        }
+        const auto path = selectPath(this, "labels", tr("导出标签"),
+                                     tr("标签影像 (*.mha *.nii.gz *.nrrd)"), "labels.mha");
         if (path.isEmpty())
             return;
         const auto snapshot = m_project.data().segmentation;
@@ -160,8 +246,6 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_theme(new Theme
         m_parameters->setBusy(false);
         if (m_closePending) QTimer::singleShot(0, this, &QWidget::close);
     });
-    if (!qApp->property("smokeTest").toBool() && QFileInfo::exists("data/FullHead.mhd"))
-        QTimer::singleShot(0, this, [this] { importPath("data/FullHead.mhd"); });
 }
 MainWindow::~MainWindow() {
     m_tasks.cancel();
@@ -184,23 +268,19 @@ void MainWindow::importPath(const QString &path) {
     auto result = std::make_shared<ProjectData>();
     auto display = std::make_shared<vtkSmartPointer<vtkImageData>>();
     if (QFileInfo(path).isDir()) {
-        auto ids = std::make_shared<QStringList>();
+        auto series = std::make_shared<QList<DicomSeriesInfo>>();
         m_tasks.submit(
             tr("扫描 DICOM"),
-            [this, path, ids](const Task &task) {
-                task.check();
-                *ids = m_import.series(path);
+            [this, path, series](const Task &task) {
+                *series = m_import.series(path, task);
             },
-            [this, path, ids] {
-                if (ids->isEmpty()) {
+            [this, path, series] {
+                if (series->isEmpty()) {
                     throw std::runtime_error("No DICOM series found");
                 }
-                bool ok = true;
-                const auto uid =
-                    ids->size() == 1
-                        ? ids->front()
-                        : QInputDialog::getItem(this, tr("选择序列"), tr("Series UID"), *ids, 0, false, &ok);
-                if (!ok)
+                const auto uid = series->size() == 1 && series->front().isVolume
+                    ? series->front().uid : chooseDicomSeries(this, *series);
+                if (uid.isEmpty())
                     return;
                 auto snapshot = std::make_shared<ProjectData>();
                 auto display = std::make_shared<vtkSmartPointer<vtkImageData>>();
@@ -214,7 +294,7 @@ void MainWindow::importPath(const QString &path) {
                         m_displayImage = *display;
                         m_displayLabels = nullptr;
                         m_project.replace(*snapshot);
-                        process();
+                        emit dataReady();
                     });
             });
         return;
@@ -229,7 +309,7 @@ void MainWindow::importPath(const QString &path) {
             m_displayImage = *display;
             m_displayLabels = nullptr;
             m_project.replace(*result);
-            process();
+            emit dataReady();
         });
 }
 void MainWindow::process() {
@@ -257,8 +337,14 @@ void MainWindow::process() {
 }
 void MainWindow::showProject() {
     const auto &p = m_project.data();
-    if (!p.volume.image)
+    if (!p.volume.image) {
+        m_viewer->clearData();
+        m_parameters->setVolumeInfo({}, {});
+        m_parameters->setStatistics({});
+        m_analysis->setCoordinates(tr("点击切片查看坐标与原图灰度"));
+        m_status->setText(tr("已清空当前数据"));
         return;
+    }
     m_viewer->setData(m_displayImage, p.skin.mesh, p.bone.mesh, p.volume, m_displayLabels);
     m_parameters->setStatistics(p.statistics);
     const auto g = p.volume.geometry();
@@ -274,19 +360,23 @@ void MainWindow::showProject() {
 void MainWindow::exportSurface(bool skin) {
     if (!hasData() || m_tasks.busy())
         return;
-    const auto path = QFileDialog::getSaveFileName(this, tr("导出表面"), skin ? "skin.stl" : "bone.stl",
-                                                   tr("模型 (*.stl *.vtp *.obj *.ply)"));
+    const auto snapshot = skin ? m_project.data().skin : m_project.data().bone;
+    if (!snapshot.mesh || !snapshot.mesh->GetNumberOfCells()) {
+        m_status->setText(tr("尚无可导出的表面，请检查阈值并应用处理与重建"));
+        return;
+    }
+    const auto path = selectPath(this, "surface", tr("导出表面"),
+                                 tr("模型 (*.stl *.vtp *.obj *.ply)"), skin ? "skin.stl" : "bone.stl");
     if (path.isEmpty())
         return;
-    const auto snapshot = skin ? m_project.data().skin : m_project.data().bone;
     m_tasks.submit(tr("导出模型"),
                    [this, snapshot, path](const Task &task) { m_export.surface(snapshot, path, task); });
 }
 void MainWindow::registerVolume() {
     if (!hasData() || m_tasks.busy())
         return;
-    const auto path = QFileDialog::getOpenFileName(this, tr("选择同模态移动 CT"), {},
-                                                   tr("影像 (*.mhd *.mha *.nrrd *.nii *.nii.gz)"));
+    const auto path = selectPath(this, "registration", tr("选择同模态移动 CT"),
+                                 tr("影像 (*.mhd *.mha *.nrrd *.nii *.nii.gz)"));
     if (path.isEmpty())
         return;
     const auto fixed = m_project.data();
@@ -304,13 +394,13 @@ void MainWindow::registerVolume() {
             m_displayImage = *display;
             m_displayLabels = nullptr;
             m_project.replace(*result);
-            process();
+            emit dataReady();
         });
 }
 void MainWindow::saveProject() {
     if (!hasData() || m_tasks.busy())
         return;
-    const auto path = QFileDialog::getSaveFileName(this, tr("保存项目"), "project.json", tr("项目 (*.json)"));
+    const auto path = selectPath(this, "project", tr("保存项目"), tr("项目 (*.json)"), "project.json");
     if (path.isEmpty())
         return;
     const auto snapshot = m_project.data();
@@ -322,7 +412,7 @@ void MainWindow::saveProject() {
 void MainWindow::openProject() {
     if (m_tasks.busy())
         return;
-    const auto path = QFileDialog::getOpenFileName(this, tr("打开项目"), {}, tr("项目 (*.json)"));
+    const auto path = selectPath(this, "project", tr("打开项目"), tr("项目 (*.json)"));
     if (path.isEmpty())
         return;
     auto result = std::make_shared<ProjectData>();

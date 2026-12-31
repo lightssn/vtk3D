@@ -4,6 +4,9 @@
 #include "algorithms/MeasurementGeometry.h"
 #include <QTimer>
 class vtkImageData;
+class vtkImageSlice;
+class vtkImageResliceMapper;
+class vtkPlane;
 class vtkImageViewer2;
 class vtkActor;
 class vtkPolyData;
@@ -22,8 +25,10 @@ class SliceView final : public QWidget {
     void setImage(vtkImageData *);
     void setDarkTheme(bool);
     void resetCamera();
+    void setSliceBasis(const std::array<std::array<double, 3>, 3> &, bool oblique);
     int currentSlice() const;
-    void setCursor(int x, int y, int z, bool visible = true);
+    void setCursor(int x, int y, int z, bool visible = true,
+                   const MeasurementGeometry::Point *world = nullptr);
     bool cursorVisible() const;
     void setLabels(vtkImageData *);
     void setOverlay(bool visible, int opacity);
@@ -36,6 +41,8 @@ class SliceView final : public QWidget {
     QString measurementHint() const { return m_measurementHint; }
   signals:
     void cursorRequested(int x, int y, int z, bool activate = true);
+    void rotationRequested(int axis, double radians);
+    void obliqueCursorRequested(double x, double y, double z, bool activate);
     void measurementChanged(const QString &text);
     void measurementHintChanged(const QString &text);
 
@@ -44,9 +51,22 @@ class SliceView final : public QWidget {
 
   private:
     vtkSmartPointer<vtkImageViewer2> m_viewer;
+    vtkSmartPointer<vtkImageResliceMapper> m_obliqueMapper, m_obliqueLabelMapper;
+    vtkSmartPointer<vtkImageSlice> m_obliqueImage, m_obliqueLabels;
+    vtkSmartPointer<vtkPlane> m_slicePlane, m_labelPlane;
+    std::array<std::array<double, 3>, 3> m_basis{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+    bool m_oblique = false;
+    bool m_rotating = false;
+    QPointF m_rotationVector;
+    MeasurementGeometry::Point m_cursorWorld{};
+    void updateObliquePlane();
+    void updateCrosshair();
+    QPointF screenPoint(const double *) const;
+    bool beginRotation(const QPointF &);
     QVTKOpenGLNativeWidget *m_widget;
     QLabel *m_label;
     QLabel *m_sliceLabel;
+    void setEmptyInput();
     bool m_hasData = false;
     bool m_draggingCursor = false;
     int m_orientation;

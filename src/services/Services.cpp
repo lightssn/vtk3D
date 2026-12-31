@@ -14,8 +14,8 @@ void ProjectService::save(const ProjectData &snapshot, const QString &path) cons
 ProjectData ProjectService::open(const QString &path) const {
     return ProjectRepository().load(path);
 }
-QStringList ImportService::series(const QString &path) const {
-    return DicomReader().series(path);
+QList<DicomSeriesInfo> ImportService::series(const QString &path, const Task &task) const {
+    return DicomReader().seriesInfo(path, task);
 }
 ProjectData ImportService::import(const QString &path, const QString &uid, const Task &task) const {
     ProjectData out;

@@ -60,6 +60,7 @@
 			获取命中点世界物理坐标 vtkCellPicker::GetPickPosition()
 			世界坐标→连续体素索引 TransformPhysicalPointToContinuousIndex
 			连续体素索引→世界坐标 从而把坐标小数取整 TransformContinuousIndexToPhysicalPoint
+			最终转体素整数索引+对应世界坐标
 			
 	三维视图 SurfaceView : QWidget
 	#体渲染
@@ -91,7 +92,7 @@
 	主题 ThemeManager
 		QSettings读/存主题
 		
-#服务层
+#业务层
 	项目管理 ProjectService
 	导入 ImportService
 		→ 数据层 itk读取单文件 序列文件
@@ -141,9 +142,20 @@
 		自定义itk图像类型 VolumeImage = itk::Image<float, 3>
 		位置 VolumeReader
 		ImageFileReader
-	读DICOM序列 .raw
+	读DICOM序列
 		位置 DicomReader
-		ImageSeriesReader
+		分组排序实例 GDCMSeriesFileNames::New()
+		检查dicom序列方向 尺寸 像素间距一致 hasVolumeGeometry
+		根据itk像素分量类型创建读取器 readTyped
+			调用 seriesComponent
+				解码器实例 GDCMImageIO::New()
+				只读dicom元数据 不读像素 itk::ReadImageInformation
+				拿像素类型 itk::GetComponentType
+				读斜率 GetRescaleSlope
+				读截距 GetRescaleIntercept
+				判断斜率截距是否float 是则使用float
+			支持16位short 32位int, unsigned int, float
+		读取序列 ImageSeriesReader
 		
 	#ITK转VTK
 	位置 ImageBridge::forDisplay(
@@ -151,6 +163,9 @@
 	输入 itk体数据体素图像 itk::Image<float, 3>->GetPointer()
 	创建vtk三维体素 vtkImageData
 	复制两边体素数组内存 std::memcpy(vtk体素->GetScalarPointer(), itk体素->GetBufferPointer(), 字节)
+	传递空间方向信息
+	Image->GetOrigin
+	vtkImageData->SetDirectionMatrix
 	
 	VTK	
 	导出标签影像 SegmentationWriter
@@ -174,6 +189,26 @@
 	配置 Settings
 	
 #问题
+如何处理倾斜扫描的序列
+	GDCMSeriesFileNames分组 按 ImagePositionPatient 标签投影到法向排序 不能按文件名
+	ImageSeriesReader+GDCMImageIO 自动写入 itk::Image的Direction origin spacing
+	不重采样 带方向使用 避免插值损失
+如何排序切片
+	由 ImageOrientationPatient 的6方向余弦把 ImagePositionPatient 投影到法向量
+如何处理切片间距不一致
+	投影到法向量后看分布
+	大部分相等 偶有2倍 缺片 可插值补片或报错
+	差值为0 重复片 去重 保留最新
+	随机波动10% 正常浮点误差
+	两头密中间疏 正常螺旋CT 差异小用平均间距 差异大重采样到各向同性（三轴间距相等）/均匀网格（每轴自己间距相等）
+	两个差值交替 混了两序列（定位/容积 平扫/增强）
+	差值与 SliceThickness 不符 层有厚度 正常
+	可开 SetUseSeriesDetails 重新分组
+ITK 和 VTK 之间如何传递空间方向信息
+	见 #ITK转VTK
+如何保证测距结果正确
+	必须先索引转物理坐标mm再求欧氏距离 TransformIndexToPhysicalPoint
+
 	通知进度条
 	十字线联动 防递归
 	
@@ -187,12 +222,6 @@
 		
 	平滑为何可能收缩或抹掉特征
 	法线如何影响光照：法线是面方向向量，朝向光源亮，背向光源暗
-	
-#进阶题
-	Flying Edges 相对经典 Marching Cubes 的并行和性能特点
-	阈值选取对表面拓扑和细节的影响
-	大体数据的内存和耗时瓶颈
-	后台计算与 GUI/OpenGL 线程的边界
 
 #TODO
 	读取影像时写死了窗宽2000 窗位1000 读取mha标签时会黑 需改成自由调节
@@ -203,23 +232,3 @@
 	透明度、显隐变化只重绘三维窗口
 	体数据读完就先显示切片，表面继续在后台生成
 	大网格交互时简化
-	
-|  |  |
-|---|---|
-| 基础阅片 | 多检查、多序列、多屏、平铺/层叠、自定义挂片布局 |
-| 图像操作 | 窗宽窗位、缩放、平移、旋转、翻转、负片 |
-| 测量标注 | 长度、角度、心胸比、面积、周长、CT 值、文字与箭头 |
-| 序列联动 | 关联滚动、同步二维操作、交叉定位线 |
-| 数据操作 | DICOM 标签查看、图像导出、发送至 DICOM 节点 |
-|---|---|
-| 影像浏览 | 窗宽窗位、斜切 MPR、厚层投影、曲面重建 |
-| 三维显示 | 体绘制、传递函数、裁剪、剖切 |
-| 分割编辑 | 画笔、擦除、区域生长、多标签、人工修正 |
-| 测量分析 | 角度、轮廓、统计、时间序列比较 |
-| 配准融合 | 刚体、仿射、形变、多影像叠加 |
-| 临床工作流 | 患者与检查管理、PACS 通信、报告 |
-| 专科工具 | 血管、骨科、肿瘤、放疗等特定流程 |
-| 产品工程 | 撤销重做、自动恢复、审计、权限和质量验证 |
-	
-#渲染
-	vtk可通过webgpu用vulkan后端，需构建时带RenderingWebGPU，vtk9.4起支持vtkWebGPURenderWindow

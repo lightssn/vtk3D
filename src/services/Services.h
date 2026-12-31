@@ -1,6 +1,7 @@
 #pragma once
 #include "algorithms/Parameters.h"
 #include "data/ProjectData.h"
+#include "data/Readers.h"
 #include "foundation/Task.h"
 #include <QObject>
 #include <vtkImageData.h>
@@ -26,7 +27,7 @@ class ProjectService final : public QObject {
 };
 class ImportService {
   public:
-    QStringList series(const QString &) const;
+    QList<DicomSeriesInfo> series(const QString &, const Task &) const;
     ProjectData import(const QString &, const QString &uid = {}, const Task & = {}) const;
 };
 class ProcessingService {

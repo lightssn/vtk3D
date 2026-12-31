@@ -5,6 +5,7 @@
 #include <itkImage.h>
 #include <itkTransform.h>
 #include <vector>
+#include <stdexcept>
 #include <vtkPolyData.h>
 #include <vtkSmartPointer.h>
 
@@ -24,10 +25,22 @@ struct LabelInfoSt {
 };
 //体数据
 struct VolumeData {
-    VolumeImage::Pointer image;
+    itk::ImageBase<3>::Pointer image;
     QString source;
     bool patientCoordinates = false; // Only asserted when provenance establishes LPS.
     VolumeGeometrySt geometry() const;
+    // Retain the decoded scalar type until an algorithm needs float.
+    template <class F> decltype(auto) visit(F fn) const {
+        if (auto *p = dynamic_cast<itk::Image<short, 3> *>(image.GetPointer())) return fn(p);
+        if (auto *p = dynamic_cast<itk::Image<unsigned short, 3> *>(image.GetPointer())) return fn(p);
+        if (auto *p = dynamic_cast<itk::Image<int, 3> *>(image.GetPointer())) return fn(p);
+        if (auto *p = dynamic_cast<itk::Image<unsigned int, 3> *>(image.GetPointer())) return fn(p);
+        if (auto *p = dynamic_cast<VolumeImage *>(image.GetPointer())) return fn(p);
+        throw std::runtime_error("Missing or unsupported scalar volume");
+    }
+    double pixel(const VolumeImage::IndexType &index) const {
+        return visit([&](auto *p) -> double { return p->GetPixel(index); });
+    }
 };
 //分割标签
 struct SegmentationData {

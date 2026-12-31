@@ -184,9 +184,9 @@ void ParameterPanel::setBusy(bool busy) {
     m_open->setEnabled(!busy);
 }
 void ParameterPanel::setVolumeInfo(const QString &path, const QString &dimensions) {
-    m_fileLabel->setText(QFileInfo(path).fileName());
+    m_fileLabel->setText(path.isEmpty() ? tr("尚未加载") : QFileInfo(path).fileName());
     m_fileLabel->setToolTip(path);
-    m_dimensionLabel->setText(dimensions + tr(" voxels"));
+    m_dimensionLabel->setText(dimensions.isEmpty() ? QStringLiteral("—") : dimensions + tr(" voxels"));
 }
 float ParameterPanel::skinThreshold() const {
     return static_cast<float>(m_skin->value());
@@ -223,7 +223,11 @@ void ParameterPanel::restore(const QJsonObject &p) {
 }
 
 void ParameterPanel::setStatistics(const QJsonObject &s) {
-    if (s.isEmpty()) { m_statistics->setText(tr("尚无处理统计")); return; }
+    if (s.isEmpty()) {
+        m_statistics->setToolTip({});
+        m_statistics->setText(tr("处理后显示体积、模型统计与耗时"));
+        return;
+    }
     auto n = [&s](const char *key) { return s[key].toDouble(); };
     m_statistics->setText(tr("骨骼标签体积  %1 mL\n"
         "皮肤  %4 点 / %5 三角形\n骨骼  %6 点 / %7 三角形\n"
